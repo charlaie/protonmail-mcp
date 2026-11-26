@@ -166,6 +166,7 @@ export async function readMessage(
 	const parsed = await simpleParser(fetched.source, {
 		skipHtmlToText: true,
 		skipTextToHtml: true,
+		skipImageLinks: true,
 	});
 	const parsedSummary = {
 		...messageSummary(fetched, uidValidity),

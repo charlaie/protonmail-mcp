@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export function safeErrorMessage(error: unknown): string {
+function errorMessage(error: unknown): string {
 	if (error instanceof z.ZodError) {
 		return `Invalid configuration or input: ${z.prettifyError(error)}`;
 	}
@@ -10,4 +10,9 @@ export function safeErrorMessage(error: unknown): string {
 	}
 
 	return String(error);
+}
+
+export function safeErrorMessage(error: unknown, secret?: string): string {
+	const message = errorMessage(error);
+	return secret ? message.replaceAll(secret, "[redacted]") : message;
 }

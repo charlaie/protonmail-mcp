@@ -101,7 +101,7 @@ function fixture(options: {
 	return { client, original };
 }
 
-test("raw output refuses inline plain text transformed by the real bounded downloader", async () => {
+test("raw output preserves named inline text, its BOM, and its charset", async () => {
 	for (const disposition of ["inline", undefined] satisfies (
 		| "inline"
 		| undefined
@@ -109,22 +109,19 @@ test("raw output refuses inline plain text transformed by the real bounded downl
 		const { client, original } = fixture({
 			contentType: "text/plain",
 			disposition,
-			encoding: "8bit",
+			encoding: "base64",
+			bytes: Buffer.from([255, 254, 65, 0, 32, 0, 13, 0, 10, 0, 66, 0]),
+			charset: "utf-16",
 		});
-		const downloaded = await client.download("1", "2", {
-			uid: true,
-			maxBytes: 100,
-		});
-		const chunks: Buffer[] = [];
-		for await (const chunk of downloaded.content) {
-			assert.ok(Buffer.isBuffer(chunk));
-			chunks.push(chunk);
-		}
-		assert.notDeepEqual(Buffer.concat(chunks), original);
-		await assert.rejects(
-			getAttachment(client, input, allowAllMessages, readOptions),
-			/may reformat or transcode/,
+		const result = await getAttachment(
+			client,
+			input,
+			allowAllMessages,
+			readOptions,
 		);
+		assert.ok(result.kind === "found");
+		assert.equal(result.value.charset, "utf-16");
+		assert.deepEqual(result.value.bytes, original);
 	}
 });
 

@@ -1,6 +1,6 @@
 {
 	"version": 3,
-	"bridgeUser": "your-bridge-username",
+	"bridgeUser": "you@example.com",
 	"allowedTools": [
 		"list_mailboxes",
 		"search_messages",

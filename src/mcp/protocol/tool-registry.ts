@@ -26,7 +26,7 @@ type ToolHandler<Input> = (
 export class ToolRegistry {
 	constructor(
 		private readonly mcp: McpServer,
-		private readonly access: ToolAccess,
+		private readonly access: Pick<ToolAccess, "visible" | "require">,
 	) {}
 
 	get server() {

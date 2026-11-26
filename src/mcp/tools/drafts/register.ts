@@ -169,11 +169,7 @@ export function registerDraftTools(input: {
 				"List unresolved draft APPEND and cleanup operations for this account without body content. Paginate with limit and offset. Never modifies mail.",
 		},
 		async (page) =>
-			operationPageResponse(
-				await imap.drafts.list(page.limit, page.offset),
-				page,
-				publicDraftRecord,
-			),
+			operationPageResponse(imap.drafts.list, page, publicDraftRecord),
 	);
 
 	server.registerTool(

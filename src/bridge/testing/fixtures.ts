@@ -15,6 +15,8 @@ export const testConfig: BridgeConfig = {
 	imapPort: 1143,
 	smtpPort: 1025,
 	tlsRejectUnauthorized: false,
+	imapConnectionMode: "starttls",
+	smtpConnectionMode: "starttls",
 	ownAddresses: ["bridge@example.com"],
 };
 
@@ -165,8 +167,16 @@ export class FakeImap extends EventEmitter implements ImapClient {
 	async search(query: SearchObject) {
 		this.searches.push(query);
 		if (this.searchFailure) return false;
-		// Return all hits, including substring matches, to exercise exact-ID validation.
-		return this.currentMessages().map((message) => message.uid);
+		// Keep overinclusive header matching to exercise exact-ID validation.
+		return this.currentMessages()
+			.filter(
+				({ flags }) =>
+					(query.seen === undefined ||
+						Boolean(flags?.has("\\Seen")) === query.seen) &&
+					(query.flagged === undefined ||
+						Boolean(flags?.has("\\Flagged")) === query.flagged),
+			)
+			.map((message) => message.uid);
 	}
 
 	async fetchAll(

@@ -9,7 +9,7 @@ import {
 import { MailError } from "@/shared/mail-error.js";
 import { createOperationDatabase, type OperationDatabase } from "./database.js";
 import { assertMessageMutable } from "./message-claims.js";
-import { operationRecords, selectRecords } from "./records.js";
+import { operationRecords } from "./records.js";
 
 type DraftSendSource = Extract<SendOperation["source"], { kind: "draft" }>;
 
@@ -17,10 +17,8 @@ const sendRecords = operationRecords(
 	"sends",
 	SendOperationSchema,
 	"Send operation was not found for this account.",
+	"json_extract(record, '$.outcome.status') IN ('prepared', 'submitting', 'uncertain', 'partially_accepted') OR (json_extract(record, '$.outcome.status') = 'accepted' AND json_extract(record, '$.draftCleanup.status') IN ('pending', 'failed', 'retained'))",
 );
-
-const LIST_UNRESOLVED_SENDS_SQL =
-	"SELECT record FROM sends WHERE json_extract(record, '$.outcome.status') IN ('prepared', 'submitting', 'uncertain', 'partially_accepted') OR (json_extract(record, '$.outcome.status') = 'accepted' AND json_extract(record, '$.draftCleanup.status') IN ('pending', 'failed', 'retained')) ORDER BY id LIMIT ? OFFSET ?";
 
 const RETAINED_DRAFT_CLEANUP: DraftCleanup = {
 	status: "retained",
@@ -121,22 +119,17 @@ export function createSendJournal({
 	path,
 	use,
 	transaction,
+	checkSchema,
 }: OperationDatabase) {
 	return {
 		path,
+		checkSchema,
 
 		get: (id: string) => use((db) => sendRecords.read(db, id)),
 
 		list: (limit: number, offset: number) =>
-			use((db) =>
-				selectRecords(
-					db,
-					SendOperationSchema,
-					LIST_UNRESOLVED_SENDS_SQL,
-					limit,
-					offset,
-				),
-			),
+			use((db) => sendRecords.listUnresolved(db, limit, offset)),
+		countUnresolved: () => use(sendRecords.countUnresolved),
 
 		prepare: (record: SendOperation) =>
 			transaction((db) => prepareSend(db, record)),

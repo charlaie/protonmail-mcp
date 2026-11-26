@@ -107,7 +107,11 @@ test("missing or invalid config gives repair instructions without disclosing cre
 		path,
 		JSON.stringify({
 			version: 1,
-			bridge: { user: "me", password: "secret-value", host: "remote.example" },
+			bridge: {
+				user: "me@example.com",
+				password: "secret-value",
+				host: "remote.example",
+			},
 		}),
 	);
 	await assert.rejects(requireServerConfig(path), (error: unknown) => {

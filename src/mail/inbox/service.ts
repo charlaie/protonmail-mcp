@@ -322,7 +322,7 @@ export function createInboxService(
 			throw error;
 		}
 
-		const reason = safeErrorMessage(error);
+		const reason = safeErrorMessage(error, config.password);
 		// Abort only a state this owner knows has not reached IMAP.
 		// A lost dispatch acknowledgement or a started command stays uncertain.
 		const expectedStatus = phase === "submitting" ? "submitting" : "reserved";

@@ -17,13 +17,26 @@ function uniqueLowercase(addresses: string[]) {
 	return [...new Set(addresses.map((address) => address.toLowerCase()))];
 }
 
+export const BridgeUsernameSchema = z
+	.string()
+	.trim()
+	.pipe(
+		z.email({
+			error: "Enter the full email address shown in Proton Mail Bridge.",
+		}),
+	);
+
+export const BridgeConnectionModeSchema = z.enum(["starttls", "tls"]);
+
 export const ConfigSchema = z
 	.strictObject({
-		user: z.string().trim().min(1),
+		user: BridgeUsernameSchema,
 		password: z.string().min(1),
 		host: z.string().trim().min(1).default("127.0.0.1"),
 		imapPort: z.number().int().min(1).max(65535).default(1143),
 		smtpPort: z.number().int().min(1).max(65535).default(1025),
+		imapConnectionMode: BridgeConnectionModeSchema.default("starttls"),
+		smtpConnectionMode: BridgeConnectionModeSchema.default("starttls"),
 		tlsRejectUnauthorized: z.boolean().default(false),
 		ownAddresses: z.array(z.email()).default([]),
 	})

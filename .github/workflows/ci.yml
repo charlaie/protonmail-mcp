@@ -30,3 +30,8 @@ jobs:
       - run: pnpm check
       - run: git diff --exit-code
       - run: pnpm test
+      - name: Smoke test the installed package
+        shell: bash
+        run: bash scripts/smoke-package.sh
+      - if: runner.os == 'Linux' && matrix.node == 24
+        run: pnpm audit --prod

@@ -4,6 +4,7 @@ import { MailError } from "@/shared/mail-error.js";
 
 const RecordRowSchema = z.object({ record: z.string() });
 const IdRowSchema = z.object({ id: z.string() });
+const CountRowSchema = z.object({ count: z.number().int().nonnegative() });
 
 export function parseRecord<T>(schema: z.ZodType<T>, row: unknown): T {
 	return schema.parse(JSON.parse(RecordRowSchema.parse(row).record));
@@ -19,7 +20,7 @@ export function selectRecord<T>(
 	return row ? parseRecord(schema, row) : null;
 }
 
-export function selectRecords<T>(
+function selectRecords<T>(
 	db: DatabaseSync,
 	schema: z.ZodType<T>,
 	sql: string,
@@ -59,6 +60,7 @@ export function operationRecords<T extends { operationId: string }>(
 	table: OperationTable,
 	schema: z.ZodType<T>,
 	notFoundMessage: string,
+	unresolvedWhere: string,
 ) {
 	function read(db: DatabaseSync, id: string) {
 		return selectRecord(
@@ -87,5 +89,25 @@ export function operationRecords<T extends { operationId: string }>(
 		return next;
 	}
 
-	return { read, require, save };
+	function listUnresolved(db: DatabaseSync, limit: number, offset: number) {
+		return selectRecords(
+			db,
+			schema,
+			`SELECT record FROM ${table} WHERE ${unresolvedWhere} ORDER BY id LIMIT ? OFFSET ?`,
+			limit,
+			offset,
+		);
+	}
+
+	function countUnresolved(db: DatabaseSync) {
+		return CountRowSchema.parse(
+			db
+				.prepare(
+					`SELECT COUNT(*) AS count FROM ${table} WHERE ${unresolvedWhere}`,
+				)
+				.get(),
+		).count;
+	}
+
+	return { read, require, save, listUnresolved, countUnresolved };
 }

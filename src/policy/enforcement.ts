@@ -1,5 +1,6 @@
 import type { ManageMessageInput } from "@/mail/inbox/model.js";
 import type { MessageSummary } from "@/mail/message.js";
+import type { OutgoingMessage } from "@/mail/outgoing/message.js";
 import { MailError } from "@/shared/mail-error.js";
 import type { ReadPolicy } from "./schema.js";
 
@@ -73,4 +74,39 @@ export function canReadMessage(
 	return input.message.senderEmails.some((email) =>
 		isAllowedSender(policy, email),
 	);
+}
+
+export function requireAllowedRecipients(
+	policy: ReadPolicy,
+	message: Pick<OutgoingMessage, "to" | "cc" | "bcc">,
+) {
+	const outbound = policy.outbound;
+	if (!outbound) return;
+
+	const recipients = [...message.to, ...message.cc, ...message.bcc];
+	if (
+		outbound.maxRecipients !== undefined &&
+		recipients.length > outbound.maxRecipients
+	)
+		throw new MailError(
+			"POLICY_DENIED",
+			`The local outbound policy allows at most ${outbound.maxRecipients} recipients across To, Cc, and Bcc. Review the recipient list before requesting another send.`,
+			"never",
+		);
+
+	const { allowedRecipientEmails, allowedRecipientDomains } = outbound;
+	if (!allowedRecipientEmails.length && !allowedRecipientDomains.length) return;
+	const allowedEmails = new Set(allowedRecipientEmails);
+	const allowedDomains = new Set(allowedRecipientDomains);
+	const includesDenied = recipients.some((recipient) => {
+		const email = recipient.toLowerCase();
+		const domain = email.slice(email.lastIndexOf("@") + 1);
+		return !allowedEmails.has(email) && !allowedDomains.has(domain);
+	});
+	if (includesDenied)
+		throw new MailError(
+			"POLICY_DENIED",
+			"An address in To, Cc, or Bcc is outside the local outbound allowlist. Review the recipient list or change the outbound policy in setup.",
+			"never",
+		);
 }

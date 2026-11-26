@@ -4,7 +4,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { isSpecType } from "@modelcontextprotocol/server";
+import {
+	type ClientCapabilities,
+	isSpecType,
+} from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { createImapService } from "@/bridge/imap/service.js";
 import {
@@ -43,6 +46,7 @@ async function fixture(
 		groupedRecipients?: boolean;
 		changedForwardDuringLegacyApproval?: boolean;
 		sourceChangedAfterVerifiedApproval?: boolean;
+		capabilities?: ClientCapabilities;
 	} = {},
 ) {
 	const directory = await mkdtemp(join(tmpdir(), "protonmail-send-mcp-"));
@@ -118,7 +122,7 @@ async function fixture(
 		options.changedForwardDuringLegacyApproval !== undefined;
 	const transport = await createTestClient(t, factory, {
 		protocolVersion: legacy ? "2025-11-25" : "2026-07-28",
-		capabilities: { elicitation: { form: {} } },
+		capabilities: options.capabilities ?? { elicitation: { form: {} } },
 		onElicitation: async () => {
 			if (options.changedDuringLegacyApproval)
 				draft.source = Buffer.from(
@@ -159,6 +163,43 @@ function forwardArgs() {
 		to: "recipient@example.com",
 	};
 }
+
+test("sends without approval forms are refused before reading source bodies or preparing sends", async (t) => {
+	for (const legacy of [false, true]) {
+		await t.test(legacy ? "legacy stdio" : "modern MCP", async (t) => {
+			const client = await fixture(t, {
+				changedDuringLegacyApproval: legacy ? false : undefined,
+				capabilities: legacy ? {} : { elicitation: { url: {} } },
+			});
+			for (const [name, args] of [
+				[
+					"send_email",
+					{
+						operationId: randomUUID(),
+						to: "recipient@example.com",
+						subject: "Test",
+						text: "Test",
+					},
+				],
+				["forward_email", forwardArgs()],
+				["send_draft", { ...identity, operationId: randomUUID() }],
+			] as const) {
+				const result = await client.callTool(name, args);
+				assert.ok(isSpecType.CallToolResult(result));
+				assert.equal(result.isError, true);
+				assert.match(
+					JSON.stringify(result.structuredContent),
+					/does not support MCP form elicitation/,
+				);
+				await assert.rejects(client.sends.get(args.operationId), {
+					code: "NOT_FOUND",
+				});
+			}
+			assert.equal(client.client.sourceFetches, 0);
+			assert.equal(client.submissions.length, 0);
+		});
+	}
+});
 
 function replaceInboxBody(imap: FakeImap, replacement: string) {
 	const source = imap.mailboxes.get("INBOX")?.[0];

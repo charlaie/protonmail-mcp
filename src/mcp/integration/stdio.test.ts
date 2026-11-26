@@ -5,14 +5,18 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+	CLIENT_CAPABILITIES_META_KEY,
+	CLIENT_INFO_META_KEY,
 	isJSONRPCErrorResponse,
 	isJSONRPCResponse,
 	isSpecType,
 	type JSONRPCResultResponse,
+	PROTOCOL_VERSION_META_KEY,
 	parseJSONRPCMessage,
+	SERVER_INFO_META_KEY,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { SearchMessagesSchema } from "@/bridge/imap/reading/requests.js";
@@ -21,10 +25,24 @@ import { createReadPolicy } from "@/policy/schema.js";
 import { saveReadPolicy } from "@/policy/store.js";
 import { ToolNameSchema } from "@/policy/tools.js";
 import { ToolErrorSchema } from "@/shared/mail-error.js";
+import type { TestProtocolVersion } from "./test-client.js";
 
-test("stdio loads an explicit JSON config, advertises grants, and checks policy changes over the real SDK", {
-	timeout: 10_000,
-}, async (t) => {
+for (const protocolVersion of ["2025-11-25", "2026-07-28"] as const) {
+	test(
+		`stdio ${protocolVersion} loads the explicit JSON config and rechecks tool grants`,
+		{
+			timeout: 10_000,
+		},
+		(t) => checkStdio(t, protocolVersion),
+	);
+}
+
+async function checkStdio(
+	t: TestContext,
+	protocolVersion: TestProtocolVersion,
+) {
+	const clientInfo = { name: "regression-test", version: "1" };
+	const modern = protocolVersion === "2026-07-28";
 	const directory = await mkdtemp(join(tmpdir(), "protonmail-stdio-"));
 	const entry = fileURLToPath(new URL("../../index.js", import.meta.url));
 	const env = { ...process.env };
@@ -76,6 +94,16 @@ test("stdio loads an explicit JSON config, advertises grants, and checks policy 
 		params?: object,
 	): Promise<JSONRPCResultResponse> {
 		const id = ++nextId;
+		const requestParams = modern
+			? {
+					...params,
+					_meta: {
+						[PROTOCOL_VERSION_META_KEY]: protocolVersion,
+						[CLIENT_INFO_META_KEY]: clientInfo,
+						[CLIENT_CAPABILITIES_META_KEY]: {},
+					},
+				}
+			: params;
 		return new Promise((resolve, reject) => {
 			const timeout = setTimeout(() => {
 				cleanup();
@@ -106,18 +134,31 @@ test("stdio loads an explicit JSON config, advertises grants, and checks policy 
 			lines.on("line", receive);
 			child.once("exit", exited);
 			child.stdin.write(
-				`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
+				`${JSON.stringify({ jsonrpc: "2.0", id, method, params: requestParams })}\n`,
 			);
 		});
 	}
-	await request("initialize", {
-		protocolVersion: "2025-11-25",
-		capabilities: {},
-		clientInfo: { name: "regression-test", version: "1" },
-	});
-	child.stdin.write(
-		`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
-	);
+	let reportedVersion: string;
+	if (modern) {
+		const { result } = await request("server/discover");
+		assert.ok(isSpecType.DiscoverResult(result));
+		assert.ok(result.supportedVersions.includes(protocolVersion));
+		const info = z
+			.object({ version: z.string() })
+			.parse(result._meta?.[SERVER_INFO_META_KEY]);
+		reportedVersion = info.version;
+	} else {
+		const initialized = await request("initialize", {
+			protocolVersion,
+			capabilities: {},
+			clientInfo,
+		});
+		assert.ok(isSpecType.InitializeResult(initialized.result));
+		reportedVersion = initialized.result.serverInfo.version;
+		child.stdin.write(
+			`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+		);
+	}
 	const listed = await request("tools/list");
 	assert.ok(isSpecType.ListToolsResult(listed.result));
 	const tools = listed.result.tools;
@@ -278,7 +319,14 @@ test("stdio loads an explicit JSON config, advertises grants, and checks policy 
 	});
 	assert.equal(help.status, 0);
 	assert.ok(help.stdout.includes("bridge:search <mailbox> [query]"));
-});
+	const version = spawnSync(process.execPath, [entry, "--version"], {
+		cwd: directory,
+		env,
+		encoding: "utf8",
+	});
+	assert.equal(version.status, 0);
+	assert.equal(version.stdout.trim(), reportedVersion);
+}
 
 test("schemas reject invalid date ranges and unsafe headers before contacting Bridge", () => {
 	assert.equal(

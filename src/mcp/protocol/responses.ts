@@ -1,3 +1,4 @@
+import { listPage } from "@/mail/reading/list-page.js";
 import { toolError } from "@/shared/mail-error.js";
 
 /** Return a text response. */
@@ -27,15 +28,23 @@ export function errorResponse(error: unknown) {
 	};
 }
 
-/** Return one page of journal operations; `nextOffset` is null once a page is short. */
-export function operationPageResponse<Operation>(
-	operations: Operation[],
+/** Fetch one extra row to distinguish an exactly full final page. */
+export async function operationPageResponse<Operation>(
+	load: (limit: number, offset: number) => Promise<Operation[]>,
 	page: { limit: number; offset: number },
 	present: (operation: Operation) => object,
 ) {
-	const isFullPage = operations.length === page.limit;
+	const operations = (await load(page.limit + 1, page.offset)).map(present);
+	const result = listPage(
+		operations,
+		{ limit: page.limit, offset: 0 },
+		{
+			allowOversizedFirstItem: true,
+		},
+	);
 	return jsonResponse({
-		operations: operations.map(present),
-		nextOffset: isFullPage ? page.offset + page.limit : null,
+		operations: result.items,
+		nextOffset:
+			result.nextOffset === null ? null : page.offset + result.nextOffset,
 	});
 }

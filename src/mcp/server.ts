@@ -17,6 +17,7 @@ import { registerReadTools } from "@/mcp/tools/reading/register.js";
 import { registerSendTools } from "@/mcp/tools/sending/register.js";
 import { createOperationJournal } from "@/operations/journal.js";
 import { createToolAccess } from "@/policy/access.js";
+import { version } from "@/shared/version.js";
 
 type CreateServerOptions = {
 	config: BridgeConfig;
@@ -44,7 +45,7 @@ export function createServer(options: CreateServerOptions) {
 	const approval = options.approval ?? createApprovalController();
 
 	const mcp = new McpServer(
-		{ name: "protonmail-mcp", version: "1.0.0" },
+		{ name: "protonmail-mcp", version },
 		{ requestState: { verify: approval.verifyRequestState } },
 	);
 	const access = createToolAccess(account, policyFile);

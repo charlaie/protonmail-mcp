@@ -19,7 +19,28 @@ const JOURNAL_SCHEMA = [
 	"CREATE TABLE draft_identities (identity TEXT PRIMARY KEY, draft_id TEXT NOT NULL, record TEXT NOT NULL);",
 	"CREATE INDEX draft_identities_by_id ON draft_identities (draft_id);",
 	"CREATE INDEX drafts_by_logical_id ON drafts (json_extract(record, '$.draftId'));",
-].join(" ");
+];
+
+const JournalDefinitionSchema = z.object({ sql: z.string() });
+
+/** Verify the definitions that protect claims, including constraints and indexes. */
+export function checkJournalSchema(db: DatabaseSync) {
+	const actual = new Set(
+		db
+			.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL")
+			.all()
+			.map((row) => JournalDefinitionSchema.parse(row).sql),
+	);
+	for (const statement of JOURNAL_SCHEMA) {
+		// SQLite stores the CREATE statement without its trailing semicolon.
+		if (actual.has(statement.slice(0, -1))) continue;
+		throw new MailError(
+			"STORAGE_FAILED",
+			"The operation journal schema is missing or has changed. Preserve the journal and inspect its records before retrying any attempted write.",
+			"configure",
+		);
+	}
+}
 
 function journalVersion(db: DatabaseSync) {
 	return JournalVersionSchema.parse(db.prepare("PRAGMA user_version").get())
@@ -40,7 +61,7 @@ function initializeJournal(db: DatabaseSync) {
 				"Unsupported operation journal format. This development build does not migrate older journals. Keep the existing journal for manual recovery; use a separate operationsDirectory for a fresh development account state.",
 				"configure",
 			);
-		db.exec(JOURNAL_SCHEMA);
+		db.exec(JOURNAL_SCHEMA.join(" "));
 		db.exec(`PRAGMA user_version=${JOURNAL_VERSION}`);
 	});
 }
@@ -97,10 +118,15 @@ export function createOperationDatabase(
 	}
 
 	function transaction<T>(operation: (db: DatabaseSync) => T) {
-		return use((db) => transact(db, operation));
+		return use((db) =>
+			transact(db, (locked) => {
+				checkJournalSchema(locked);
+				return operation(locked);
+			}),
+		);
 	}
 
-	return { path, use, transaction };
+	return { path, use, transaction, checkSchema: () => use(checkJournalSchema) };
 }
 
 export type OperationDatabase = ReturnType<typeof createOperationDatabase>;

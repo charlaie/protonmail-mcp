@@ -29,14 +29,6 @@ const MAX_MIME_NODES = 1000;
 const MAX_LISTED_FILENAME_LENGTH = 255;
 const DOWNLOAD_CHUNK_BYTES = 64 * 1024;
 
-// ImapFlow may normalize flowed text and replace charset metadata for these
-// inline text parts, so its bounded download cannot promise original bytes.
-const TRANSCODED_INLINE_TEXT_TYPES = [
-	"text/plain",
-	"text/html",
-	"text/x-amp-html",
-];
-
 type Attachment = {
 	attachmentId: string;
 	filename: string | undefined;
@@ -358,12 +350,6 @@ function requireMatchingPartHeaders(
 			"Downloaded attachment headers changed. List and approve the attachment again.",
 		);
 
-	const isInline = !meta.disposition || meta.disposition === "inline";
-	if (isInline && TRANSCODED_INLINE_TEXT_TYPES.includes(contentType))
-		throw new Error(
-			"Original bytes are unavailable for this inline text part because the IMAP downloader may reformat or transcode it. Download the original file in Proton Mail.",
-		);
-
 	return contentType;
 }
 
@@ -403,7 +389,12 @@ export async function getAttachment(
 	const downloaded = await client.download(
 		String(input.uid),
 		input.attachmentId,
-		{ uid: true, maxBytes: limit + 1, chunkSize: DOWNLOAD_CHUNK_BYTES },
+		{
+			uid: true,
+			maxBytes: limit + 1,
+			chunkSize: DOWNLOAD_CHUNK_BYTES,
+			decodeText: false,
+		},
 	);
 	if (!downloaded.content)
 		throw new Error("Bridge returned no attachment content.");

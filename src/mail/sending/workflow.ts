@@ -4,6 +4,7 @@ import type { MailAccess } from "@/mail/access.js";
 import type { OutgoingMessage } from "@/mail/outgoing/message.js";
 import { resolveSender } from "@/mail/outgoing/senders.js";
 import type { ToolAccess } from "@/policy/access.js";
+import { requireAllowedRecipients } from "@/policy/enforcement.js";
 import { MailError } from "@/shared/mail-error.js";
 import { forwardFingerprint, forwardMessage } from "./forward.js";
 import {
@@ -67,12 +68,15 @@ export function createSendWorkflow(input: {
 		request: Request,
 		compose: () => Promise<SendPlan>,
 		approve: SendApproval<Response>,
+		checkApprovalSupport: (() => void) | undefined,
 	): Promise<SendWorkflowResult<Response>> {
 		const existing = await sends.existing(request.operationId, request);
 		if (existing && existing.outcome.status !== "prepared")
 			return { kind: "operation", operation: existing };
 
+		checkApprovalSupport?.();
 		const plan = await compose();
+		await plan.authorize();
 		const record = await sends.prepare({
 			operationId: request.operationId,
 			request,
@@ -102,6 +106,11 @@ export function createSendWorkflow(input: {
 		const mail = await mailAccess();
 		const original = await mail.getMessage(request.source);
 		const fingerprint = forwardFingerprint(original);
+		const message = forwardMessage(
+			resolveSender(config, request.from),
+			original,
+			request,
+		);
 
 		async function recheck() {
 			const current = await (await mailAccess()).getMessage(request.source);
@@ -114,17 +123,13 @@ export function createSendWorkflow(input: {
 		}
 
 		return {
-			message: forwardMessage(
-				resolveSender(config, request.from),
-				original,
-				request,
-			),
+			message,
 			source: { kind: "forward", ...request.source, fingerprint },
 			recheck,
 			authorize: () =>
-				mail.authorizeMailWrite("forward_email")(request.source.mailbox, [
-					original,
-				]),
+				mail.authorizeMailWrite("forward_email", [], (policy) =>
+					requireAllowedRecipients(policy, message),
+				)(request.source.mailbox, [original]),
 		};
 	}
 
@@ -161,41 +166,52 @@ export function createSendWorkflow(input: {
 			},
 			recheck,
 			authorize: () =>
-				mail.authorizeMailWrite("send_draft")(identity.mailbox, [
-					snapshot.summary,
-				]),
+				mail.authorizeMailWrite("send_draft", [], (policy) =>
+					requireAllowedRecipients(policy, snapshot.message),
+				)(identity.mailbox, [snapshot.summary]),
 		};
 	}
 
 	function email<Response>(
 		request: SendEmailInput,
 		approve: SendApproval<Response>,
+		checkApprovalSupport?: () => void,
 	) {
 		return execute(
 			{ kind: "email", ...request },
-			async () => ({
-				message: newEmailMessage(resolveSender(config, request.from), request),
-				source: { kind: "email" },
-				authorize: () => access.require("send_email"),
-			}),
+			async () => {
+				const message = newEmailMessage(
+					resolveSender(config, request.from),
+					request,
+				);
+				return {
+					message,
+					source: { kind: "email" },
+					authorize: () => access.requireSendEmail(message),
+				};
+			},
 			approve,
+			checkApprovalSupport,
 		);
 	}
 
 	function forward<Response>(
 		request: z.infer<typeof ForwardEmailSchema>,
 		approve: SendApproval<Response>,
+		checkApprovalSupport?: () => void,
 	) {
 		return execute(
 			{ kind: "forward", ...request },
 			() => composeForward(request),
 			approve,
+			checkApprovalSupport,
 		);
 	}
 
 	async function draft<Response>(
 		request: z.infer<typeof SendDraftRequestSchema>,
 		approve: SendApproval<Response>,
+		checkApprovalSupport?: () => void,
 	) {
 		const mail = await mailAccess();
 		const mailbox = await mail.requireDraftsMailbox();
@@ -203,6 +219,7 @@ export function createSendWorkflow(input: {
 			{ kind: "draft", ...request, mailbox },
 			() => composeDraftSend(mail, request, mailbox),
 			approve,
+			checkApprovalSupport,
 		);
 	}
 

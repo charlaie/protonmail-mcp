@@ -174,8 +174,13 @@ async function connectToBridge(input: {
 }): Promise<VerifiedConnection | null> {
 	const { configPath, section, storage, verify } = input;
 	let bridge = input.bridge;
+	if (
+		section !== "permissions" &&
+		(!bridge || (await confirm("Change the saved Bridge connection?", false)))
+	)
+		bridge = await configureConnection(bridge);
+
 	while (true) {
-		if (section !== "permissions") bridge = await configureConnection(bridge);
 		if (!bridge) throw new Error("Bridge credentials are missing.");
 		const config = resolveServerConfig(
 			{ version: 1, bridge, storage },
@@ -188,8 +193,9 @@ async function connectToBridge(input: {
 		}
 
 		if (section === "permissions") return null;
-		if (!(await confirm("Edit credentials and try again?", true))) return null;
-		bridge = undefined;
+		if (!(await confirm("Edit the Bridge connection and try again?", true)))
+			return null;
+		bridge = await configureConnection(bridge);
 	}
 }
 

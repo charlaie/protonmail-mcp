@@ -5,7 +5,10 @@ import {
 	type MessageFilter,
 	readMessage,
 } from "@/bridge/imap/reading/messages.js";
-import { searchMessagePage } from "@/bridge/imap/reading/pagination.js";
+import {
+	type SearchPresentation,
+	searchMessagePage,
+} from "@/bridge/imap/reading/pagination.js";
 import type { SearchMessagesInput } from "@/bridge/imap/reading/requests.js";
 import {
 	getThread,
@@ -68,6 +71,7 @@ export function createImapService(
 			request: SearchMessagesInput,
 			accepts: MessageFilter,
 			policyFingerprint: string,
+			presentation?: SearchPresentation,
 		) =>
 			run((client) =>
 				searchMessagePage({
@@ -77,6 +81,7 @@ export function createImapService(
 					account: config.user,
 					policyFingerprint,
 					cursors,
+					presentation,
 				}),
 			),
 

@@ -1,11 +1,15 @@
 # Mail workflow release check
 
-Automated regressions simulate IMAP boundaries and use a local SMTP server. They do not establish live Proton Bridge synchronization or client approval presentation. Complete this checklist before declaring these workflows ready for production. Use a dedicated test account, isolated operation directory, and recipients controlled by the tester. Record Bridge, OS, server and client versions with results.
+Automated regressions use loopback IMAP and SMTP fixtures to exercise TLS and simulated IMAP mailboxes to verify workflows. Complete the live checks below to validate Proton Bridge synchronization and client approval presentation. Use a dedicated test account, isolated operation directory, and recipients controlled by the tester. Record Bridge, OS, server and client versions with results.
+
+The release candidate's generated Codex configuration passed real tool discovery with Codex CLI 0.172.0 on Linux and Node 26.13.0. The client listed all six tools granted by the example read-only policy. The check used a demo profile without a connected Bridge. Desktop approval presentation and live mailbox behavior need separate results.
 
 ## Installation and client compatibility
 
 - Install the package on Linux, macOS, and Windows with the supported Node versions. Run setup from an unrelated directory and verify that the saved config and journal paths stay consistent.
+- Check IMAP and SMTP authentication with Bridge configured for STARTTLS, SSL, and mixed modes. Verify changing a Bridge mode requires updating setup or its matching config field.
 - Use read-only mode and verify that draft creation/editing, sends, inbox changes, and cleanup deletion cannot run through direct tool calls. Revoke a send grant while approval is open and verify no submission occurs.
+- Check that fresh setup preselects read-only tools and that upgrading preserves existing grants. Test unread and starred search filters together, including paging and messages changed in another client.
 - Test generated and merged configurations in Claude Desktop, Codex, VS Code, and Cursor. Record each client version. Verify full-message approval presentation and original-byte attachment handling; do not infer these from a successful handshake.
 - Re-run setup, cancel before saving, and verify saved credentials and grants remain unchanged. Add a second client without re-entering credentials.
 - Restart with a current policy and shared journal. Verify recorded operation IDs retain replay protection and inspect pending operations after restart. Verify unsupported policy and journal formats are refused without modifying stored records.
@@ -25,6 +29,7 @@ Automated regressions simulate IMAP boundaries and use a local SMTP server. They
 - In every supported MCP client and protocol mode, inspect sender alias, every To/Cc/Bcc recipient, subject, threading metadata, the entire body and file/image manifests including filenames, MIME/charset, decoded sizes, SHA-256 digests, CID and descriptions. Verify base64 bytes never appear in approval prompts or operation outputs. Test a body near 100,000 characters, Unicode and text resembling markup or instructions. Ensure the client gives the user access to every character before approval.
 - Cancel, decline and expire approval, and remove elicitation support. Verify SMTP never starts. Reuse approval request state with changed content and verify refusal.
 - Change the draft or read policy while approval is open. Verify the continuation refuses submission.
+- Set recipient address and domain allowlists and a total recipient limit. Check denied To, Cc, and Bcc entries in new mail, draft sends and forwards. Tighten the recipient policy while an approval is open and verify no SMTP starts.
 - Approve one test message and verify exactly one submission, reply threading and no Bcc disclosure in delivered headers. Verify the accepted result separately from recipient delivery and draft deletion.
 
 ## Forwarding

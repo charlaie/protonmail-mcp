@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,6 +7,7 @@ import { createImapService } from "@/bridge/imap/service.js";
 import { FakeImap, testConfig } from "@/bridge/testing/fixtures.js";
 import { launchSpecification } from "@/cli/clients/configuration.js";
 import { resolveServerConfig } from "@/config/store.js";
+import { createOperationJournal } from "@/operations/journal.js";
 import { createReadPolicy } from "@/policy/schema.js";
 import { saveReadPolicy } from "@/policy/store.js";
 import { connectionFailureMessage, diagnoseServer } from "./service.js";
@@ -49,6 +50,16 @@ test("doctor authenticates without mail mutations and reports client UI as unver
 		0,
 	);
 	assert.equal(results.at(-1)?.status, "unverified");
+	const journalResult = results.find(({ check }) => check === "journal");
+	assert.ok(journalResult?.status === "passed" && journalResult.storage);
+	const { path } = createOperationJournal(
+		testConfig.user,
+		config.storage.operationsDirectory,
+	).sends;
+	assert.equal(journalResult.storage.fileBytes, (await stat(path)).size);
+	assert.ok(journalResult.storage.fileBytes > 0);
+	assert.ok(journalResult.storage.availableBytes >= 0);
+	assert.deepEqual(journalResult.unresolved, { drafts: 0, sends: 0, inbox: 0 });
 	assert.equal(smtpChecks, 1);
 	assert.equal(imap.appends.length, 0);
 	assert.equal(imap.deletions, 0);

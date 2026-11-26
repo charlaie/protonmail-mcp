@@ -1,11 +1,13 @@
 {
 	"version": 1,
 	"bridge": {
-		"user": "your-bridge-username",
+		"user": "you@example.com",
 		"password": "your-bridge-password",
 		"host": "127.0.0.1",
 		"imapPort": 1143,
 		"smtpPort": 1025,
+		"imapConnectionMode": "starttls",
+		"smtpConnectionMode": "starttls",
 		"tlsRejectUnauthorized": false,
 		"ownAddresses": []
 	},

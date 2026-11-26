@@ -93,6 +93,20 @@ export function createSendService(
 		cleanup: () => Promise<DraftCleanup>,
 	) {
 		if (record.draftCleanup.status === "deleted") return record;
+		try {
+			await store.checkSchema();
+		} catch (error) {
+			return {
+				...record,
+				draftCleanup: {
+					status: "failed" as const,
+					reason: errorReason(
+						error,
+						"Draft cleanup could not check the journal. Inspect the accepted send before retrying cleanup.",
+					),
+				},
+			};
+		}
 		const draftCleanup = await attemptCleanup(cleanup);
 		try {
 			return await store.updateCleanup(record.operationId, draftCleanup);

@@ -120,11 +120,7 @@ export function registerInboxTools(input: {
 				"List this account's reserved, submitting or uncertain inbox operations without message bodies, including during policy outages. Paginate with limit and offset; nextOffset null ends the list. Never mutates mail.",
 		},
 		async (page) =>
-			operationPageResponse(
-				await imap.inbox.list(page.limit, page.offset),
-				page,
-				publicInboxRecord,
-			),
+			operationPageResponse(imap.inbox.list, page, publicInboxRecord),
 	);
 
 	server.registerTool(

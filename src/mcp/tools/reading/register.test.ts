@@ -446,6 +446,46 @@ test("thread bodies spend the text budget on the newest messages first", async (
 	assert.equal("headers" in newest, false);
 });
 
+test("thread JSON budget keeps the anchor and newest messages in chronological order", async (t) => {
+	const { client, fake } = await fixture(t, ["get_thread"]);
+	const recipients = Array.from({ length: 20 }, (_, index) => ({
+		name: "\u0001".repeat(200),
+		address: `recipient${index}@example.com`,
+	}));
+	fake.mailboxes.set(
+		"INBOX",
+		Array.from({ length: 10 }, (_, index) => {
+			const message = fixtureMessage(index + 1, {
+				references: index ? ["<message-1@example.com>"] : [],
+			});
+			return {
+				...message,
+				envelope: { ...message.envelope, to: recipients, cc: recipients },
+			};
+		}),
+	);
+	const result = await client.callTool("get_thread", {
+		mailbox: "INBOX",
+		uid: 1,
+		uidValidity: "7",
+		limit: 10,
+	});
+	const parsed = ThreadOutputSchema.parse(result.structuredContent);
+	assert.ok("messages" in parsed);
+	assert.equal(parsed.limitReached, true);
+	assert.equal(parsed.discoveryComplete, true);
+	assert.ok(Buffer.byteLength(JSON.stringify(parsed.messages)) <= 256 * 1024);
+	const uids = parsed.messages.map(({ uid }) => uid);
+	assert.ok(uids.length > 1 && uids.length < 10);
+	assert.deepEqual(uids, [
+		1,
+		...Array.from(
+			{ length: uids.length - 1 },
+			(_, index) => 12 - uids.length + index,
+		),
+	]);
+});
+
 test("message pages reuse parsed content but recheck policy, flags, existence and UIDVALIDITY", async (t) => {
 	const { client, fake } = await fixture(t, ["get_message"]);
 	const message = fixtureMessage(1, { text: "x".repeat(8000) });

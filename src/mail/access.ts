@@ -3,6 +3,7 @@ import type {
 	MessageFilter,
 	ReadResult,
 } from "@/bridge/imap/reading/messages.js";
+import type { SearchPresentation } from "@/bridge/imap/reading/pagination.js";
 import type {
 	GetThreadInput,
 	SearchMessagesInput,
@@ -146,6 +147,7 @@ export async function createMailAccess(
 	function authorizeMailWrite(
 		tool: ToolName,
 		requiredReads: MessageRead[] = [],
+		checkPolicy?: (policy: ReadPolicy) => void,
 	): MailWriteAuthorization {
 		return async (mailbox, messages = []) => {
 			const current = await currentPolicyFor(tool);
@@ -162,6 +164,7 @@ export async function createMailAccess(
 					"Current mailbox or sender permissions deny this mail change.",
 					"configure",
 				);
+			checkPolicy?.(current);
 		};
 	}
 
@@ -277,9 +280,17 @@ export async function createMailAccess(
 		);
 	}
 
-	async function searchMessages(input: SearchMessagesInput) {
+	async function searchMessages(
+		input: SearchMessagesInput,
+		presentation?: SearchPresentation,
+	) {
 		requireMailbox(input.mailbox);
-		return imap.searchMessages(input, accepts, hashContent(policy));
+		return imap.searchMessages(
+			input,
+			accepts,
+			hashContent(policy),
+			presentation,
+		);
 	}
 
 	async function getMessage(
@@ -313,8 +324,10 @@ export async function createMailAccess(
 
 	async function prepareAttachmentRead(
 		input: GetAttachmentInput,
+		checkApprovalSupport?: () => void,
 	): Promise<AttachmentReadPlan> {
 		requireMailbox(input.mailbox);
+		if (policy.requireAttachmentApproval) checkApprovalSupport?.();
 		const attachment = unwrapReadResult(
 			await imap.getAttachmentMetadata(input, accepts, allowedExtensions),
 			input,

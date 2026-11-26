@@ -259,11 +259,13 @@ test("required approval refuses clients without forms, while metadata listing re
 			});
 			assert.ok(isSpecType.CallToolResult(listing));
 			assert.equal(listing.isError, undefined);
+			const openMailbox = t.mock.method(client.imap, "mailboxOpen");
 			assert.match(
 				refused(await client.callTool("get_attachment", attachmentIdentity))
 					.message,
 				/form elicitation/,
 			);
+			assert.equal(openMailbox.mock.callCount(), 0);
 			assert.equal(client.imap.downloads.length, 0);
 		});
 	}

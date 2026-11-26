@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { GetMessageSchema } from "@/mail/identity.js";
+import { type GetMessageInput, GetMessageSchema } from "@/mail/identity.js";
 import {
 	type MessageContent,
 	type MessageSummary,
@@ -139,6 +139,44 @@ export function boundedMessage<Message extends BoundableMessage>(
 		...changes,
 		...(Object.keys(omitted).length > 0 ? { omitted } : {}),
 	};
+}
+
+const MAX_THREAD_MESSAGE_BYTES = 256 * 1024;
+
+/** Keep the anchor and the newest contiguous set of remaining messages that fit. */
+export function threadMessagePage<
+	Message extends BoundableMessage & { mailbox: string },
+>(messages: Message[], request: GetMessageInput) {
+	const anchorIndex = messages.findIndex(
+		(message) =>
+			message.mailbox === request.mailbox &&
+			message.uidValidity === request.uidValidity &&
+			message.uid === request.uid,
+	);
+	const anchor = messages[anchorIndex];
+	if (!anchor)
+		throw new MailError(
+			"OPERATION_FAILED",
+			"Thread results did not include the requested message.",
+			"safe",
+		);
+	let bytes = Buffer.byteLength(JSON.stringify(anchor)) + 2;
+	if (bytes > MAX_THREAD_MESSAGE_BYTES)
+		throw new MailError(
+			"UNSUPPORTED_CONTENT",
+			"Thread anchor exceeds the response budget. Use get_message to read it separately.",
+			"never",
+		);
+	const newest: number[] = [];
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index];
+		if (!message || index === anchorIndex) continue;
+		bytes += Buffer.byteLength(JSON.stringify(message)) + 1;
+		if (bytes > MAX_THREAD_MESSAGE_BYTES) break;
+		newest.push(index);
+	}
+	const selected = new Set([...newest, anchorIndex]);
+	return messages.filter((_, index) => selected.has(index));
 }
 
 /** Returns one page of body text without splitting a surrogate pair. */

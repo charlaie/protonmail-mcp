@@ -39,6 +39,18 @@ export const SearchMessagesSchema = z
 		before: DateStringSchema.optional().describe(
 			"Only include messages received before this date.",
 		),
+		unread: z
+			.boolean()
+			.optional()
+			.describe(
+				"True for unread messages, false for read messages. Omit for either.",
+			),
+		starred: z
+			.boolean()
+			.optional()
+			.describe(
+				"True for starred messages, false for unstarred messages. Omit for either.",
+			),
 		projection: z
 			.enum(["summary", "ids"])
 			.default("summary")

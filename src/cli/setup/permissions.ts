@@ -19,6 +19,7 @@ import {
 	ToolNameSchema,
 } from "@/policy/tools.js";
 import { type BridgeMailboxes, inboxDestinations } from "./mailboxes.js";
+import { chooseOutboundPolicy } from "./outbound.js";
 import { answer, confirm, validatedText } from "./prompts.js";
 
 type InboxActionName = (typeof InboxActionNameSchema.options)[number];
@@ -86,6 +87,12 @@ export async function configurePermissions(
 		? selectedTools
 		: selectedTools.filter((name) => name !== "get_attachment");
 	const mailboxCreation = await chooseMailboxCreation(existing, allowedTools);
+	const sendsMail = allowedTools.some(
+		(tool) => TOOL_DEFINITIONS[tool].group === "Sending",
+	);
+	const outbound = sendsMail
+		? await chooseOutboundPolicy(existing?.outbound)
+		: existing?.outbound;
 	const inbox = await chooseInboxWrites({
 		existing,
 		allowedTools,
@@ -101,6 +108,7 @@ export async function configurePermissions(
 		...attachments,
 		...inbox,
 		mailboxCreation,
+		outbound,
 		createdAt: existing?.createdAt,
 	});
 }
@@ -159,14 +167,14 @@ async function chooseTools(existing: ExistingPolicy): Promise<ToolName[]> {
 			message: "Choose an access mode",
 			options: [
 				{
-					value: "custom",
-					label: "Choose individual tools",
-					hint: "All tools selected by default for new accounts",
-				},
-				{
 					value: "readOnly",
 					label: "Read-only",
 					hint: "No draft changes, inbox changes, sending, or cleanup deletion",
+				},
+				{
+					value: "custom",
+					label: "Choose individual tools",
+					hint: "Opt in to draft, sending, and inbox tools",
 				},
 			],
 			initialValue: initialAccessMode(existing),
@@ -175,7 +183,10 @@ async function chooseTools(existing: ExistingPolicy): Promise<ToolName[]> {
 	const choices = ToolNameSchema.options.filter(
 		(name) => mode !== "readOnly" || !TOOL_DEFINITIONS[name].changesMail,
 	);
-	const initialValues = defaultToolSelection(existing, mode, choices).filter(
+	const starterTools = READ_ONLY_TOOLS.filter((name) =>
+		["Reading", "Attachments"].includes(TOOL_DEFINITIONS[name].group),
+	);
+	const initialValues = (existing?.allowedTools ?? starterTools).filter(
 		(name) => choices.includes(name),
 	);
 
@@ -191,20 +202,11 @@ async function chooseTools(existing: ExistingPolicy): Promise<ToolName[]> {
 }
 
 function initialAccessMode(existing: ExistingPolicy): AccessMode {
-	if (!existing) return "custom";
+	if (!existing) return "readOnly";
 	const grantsMailChanges = existing.allowedTools.some(
 		(name) => TOOL_DEFINITIONS[name].changesMail,
 	);
 	return grantsMailChanges ? "custom" : "readOnly";
-}
-
-function defaultToolSelection(
-	existing: ExistingPolicy,
-	mode: AccessMode,
-	choices: readonly ToolName[],
-): readonly ToolName[] {
-	if (existing) return existing.allowedTools;
-	return mode === "readOnly" ? READ_ONLY_TOOLS : choices;
 }
 
 function groupToolOptions(choices: readonly ToolName[]) {
@@ -302,8 +304,8 @@ async function chooseAttachments(
 }
 
 function initialAttachmentMode(existing: ExistingPolicy): AttachmentMode {
-	if (!existing || existing.allowedAttachmentExtensions.includes("*"))
-		return "all";
+	if (!existing) return "selected";
+	if (existing.allowedAttachmentExtensions.includes("*")) return "all";
 	return existing.allowedAttachmentExtensions.length ? "selected" : "disabled";
 }
 
@@ -349,8 +351,7 @@ async function chooseMailboxCreation(
 				value,
 				label: MAILBOX_CREATION_LABELS[value],
 			})),
-			initialValues:
-				existing?.mailboxCreation ?? MailboxCreationKindSchema.options,
+			initialValues: existing?.mailboxCreation ?? [],
 			required: true,
 		}),
 	);
@@ -380,7 +381,6 @@ async function chooseInboxWrites(input: {
 			initialValues: initialInboxSelection(
 				existing,
 				(writes) => writes.actions,
-				InboxActionNameSchema.options,
 			),
 			required: true,
 		}),
@@ -404,7 +404,6 @@ async function chooseInboxWrites(input: {
 		initialValues: initialInboxSelection(
 			existing,
 			(writes) => writes.mailboxes,
-			writable,
 		),
 	});
 	return {
@@ -413,15 +412,13 @@ async function chooseInboxWrites(input: {
 	};
 }
 
-/** New accounts start from every option; existing accounts keep their saved inbox grants. */
 function initialInboxSelection<T>(
 	existing: ExistingPolicy,
 	saved: (writes: EnabledInboxWrites) => T[],
-	defaults: T[],
 ): T[] {
 	if (existing?.inboxWrites.mode === "enabled")
 		return saved(existing.inboxWrites);
-	return existing ? [] : defaults;
+	return [];
 }
 
 async function addDestinationReads(
@@ -453,12 +450,27 @@ export function permissionReview(policy: ReadPolicy) {
 		`Attachment approval: ${describeAttachmentApproval(policy)}`,
 		`Inbox changes: ${describeInboxWrites(policy.inboxWrites)}`,
 		`Mailbox creation: ${policy.mailboxCreation.join(", ") || "Disabled"}. New mailboxes need separate read and message-write grants.`,
+		`Outbound recipients: ${describeOutbound(policy.outbound)}`,
 		"Enabled tools:",
 		...policy.allowedTools.map(
 			(name) => `  ${TOOL_DEFINITIONS[name].label} (${name})`,
 		),
 		"All unlisted tools are disabled. Sending always requires approval of the complete message.",
 	].join("\n");
+}
+
+function describeOutbound(outbound: ReadPolicy["outbound"]) {
+	if (!outbound) return "No recipient restrictions";
+	const allowlist = [
+		...outbound.allowedRecipientEmails,
+		...outbound.allowedRecipientDomains,
+	];
+	return [
+		allowlist.length ? allowlist.join(", ") : "Any address",
+		outbound.maxRecipients === undefined
+			? "no recipient count limit"
+			: `maximum ${outbound.maxRecipients} total To, Cc, and Bcc entries`,
+	].join(" | ");
 }
 
 function describeSenders(policy: ReadPolicy) {

@@ -24,19 +24,22 @@ export type ImapSession = <T>(
 	operation: (client: ImapClient) => Promise<T>,
 ) => Promise<T>;
 
+export const MAX_CONCURRENT_IMAP_SESSIONS = 8;
+
 type Connection = ImapClient &
 	Pick<ImapFlow, "connect" | "logout" | "close"> & {
 		on(event: "error", listener: (error: Error) => void): void;
 	};
 
 function createClient(config: BridgeConfig): Connection {
+	const secure = config.imapConnectionMode === "tls";
 	return new ImapFlow({
 		host: config.host,
 		port: config.imapPort,
-		secure: false,
+		secure,
 		auth: { user: config.user, pass: config.password },
 		tls: { rejectUnauthorized: config.tlsRejectUnauthorized },
-		doSTARTTLS: true,
+		doSTARTTLS: !secure,
 		logger: false,
 		connectionTimeout: 10_000,
 		greetingTimeout: 10_000,
@@ -48,14 +51,19 @@ function sessionError(
 	error: unknown,
 	connected: boolean,
 	connectionLost: boolean,
+	password: string,
 ) {
-	if (error instanceof MailError) return error;
+	const message = safeErrorMessage(error, password);
+	if (error instanceof MailError)
+		return error.message === message
+			? error
+			: new MailError(error.code, message, error.retry, { cause: error });
 
 	const code =
 		connected && !connectionLost ? "OPERATION_FAILED" : "CONNECTION_FAILED";
 	// Once connected, a command may already have reached Bridge.
 	const retry = connected ? "never" : "safe";
-	return new MailError(code, safeErrorMessage(error), retry, { cause: error });
+	return new MailError(code, message, retry, { cause: error });
 }
 
 async function endSession(client: Connection, healthy: boolean) {
@@ -67,7 +75,8 @@ export function createImapSession(
 	config: BridgeConfig,
 	factory = createClient,
 ): ImapSession {
-	return async (operation) => {
+	let active = 0;
+	const run: ImapSession = async (operation) => {
 		const client = factory(config);
 		let connectionError: Error | undefined;
 		let connected = false;
@@ -86,9 +95,28 @@ export function createImapSession(
 			connected = true;
 			return await operation(client);
 		} catch (error) {
-			throw sessionError(error, connected, connectionError !== undefined);
+			throw sessionError(
+				error,
+				connected,
+				connectionError !== undefined,
+				config.password,
+			);
 		} finally {
 			await endSession(client, connected && !connectionError);
+		}
+	};
+	return async (operation) => {
+		if (active >= MAX_CONCURRENT_IMAP_SESSIONS)
+			throw new MailError(
+				"OPERATION_BUSY",
+				"Too many Bridge IMAP operations are active. Wait for one to finish and retry.",
+				"safe",
+			);
+		active++;
+		try {
+			return await run(operation);
+		} finally {
+			active--;
 		}
 	};
 }

@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { testConfig } from "@/bridge/testing/fixtures.js";
 import type { OutgoingMessage } from "@/mail/outgoing/message.js";
@@ -30,6 +31,47 @@ const accepted: SmtpOutcome = {
 	accepted: ["recipient@example.com", "hidden@example.com"],
 	rejected: [],
 };
+
+test("a damaged journal blocks send cleanup retry and retains the accepted outcome", async (t) => {
+	const path = await directory(t);
+	const store = createSendStore(testConfig.user, path);
+	const service = createSendService(testConfig, {
+		store,
+		submit: async () => accepted,
+	});
+	const record = await service.prepare({
+		operationId: randomUUID(),
+		request: {},
+		message,
+		source: {
+			kind: "draft",
+			mailbox: "Drafts",
+			uid: 1,
+			uidValidity: "7",
+			fingerprint: "original",
+		},
+	});
+	const sent = await service.send(record, message, {
+		...permissiveChecks,
+		cleanupDraft: async () => ({ status: "failed", reason: "Disconnected" }),
+	});
+	const db = new DatabaseSync(store.path);
+	try {
+		db.exec("DROP INDEX drafts_by_logical_id");
+	} finally {
+		db.close();
+	}
+	let deletions = 0;
+	const retried = await service.retryCleanup(record.operationId, async () => {
+		deletions++;
+		return { status: "deleted" };
+	});
+	assert.equal(deletions, 0);
+	assert.equal(retried.outcome.status, "accepted");
+	assert.ok(retried.draftCleanup.status === "failed");
+	assert.match(retried.draftCleanup.reason, /journal schema/);
+	assert.deepEqual(await service.get(record.operationId), sent);
+});
 async function directory(t: TestContext) {
 	const path = await mkdtemp(join(tmpdir(), "protonmail-send-journal-"));
 	t.after(() => rm(path, { recursive: true, force: true }));

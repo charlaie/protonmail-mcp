@@ -6,11 +6,7 @@ import {
 } from "@/mail/inbox/model.js";
 import { createOperationDatabase, type OperationDatabase } from "./database.js";
 import { assertMessageMutable, messageIdentityKey } from "./message-claims.js";
-import {
-	isRecordedReplay,
-	operationRecords,
-	selectRecords,
-} from "./records.js";
+import { isRecordedReplay, operationRecords } from "./records.js";
 
 type InboxClaim = Omit<InboxOperation, "outcome">;
 
@@ -23,10 +19,8 @@ const inboxRecords = operationRecords(
 	"inbox_operations",
 	InboxOperationSchema,
 	"Inbox operation was not found for this account.",
+	"json_extract(record, '$.outcome.status') IN ('reserved', 'submitting', 'uncertain')",
 );
-
-const LIST_UNRESOLVED_INBOX_SQL =
-	"SELECT record FROM inbox_operations WHERE json_extract(record, '$.outcome.status') IN ('reserved', 'submitting', 'uncertain') ORDER BY id LIMIT ? OFFSET ?";
 
 function isFinal(record: InboxOperation) {
 	return (
@@ -122,15 +116,8 @@ export function createInboxJournal({ use, transaction }: OperationDatabase) {
 		get: (id: string) => use((db) => inboxRecords.read(db, id)),
 
 		list: (limit: number, offset: number) =>
-			use((db) =>
-				selectRecords(
-					db,
-					InboxOperationSchema,
-					LIST_UNRESOLVED_INBOX_SQL,
-					limit,
-					offset,
-				),
-			),
+			use((db) => inboxRecords.listUnresolved(db, limit, offset)),
+		countUnresolved: () => use(inboxRecords.countUnresolved),
 
 		dispatch: (id: string) => transaction((db) => startDispatch(db, id)),
 

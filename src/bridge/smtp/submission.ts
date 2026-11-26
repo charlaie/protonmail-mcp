@@ -17,13 +17,14 @@ const SmtpErrorSchema = z.object({
 const REJECTION_CODES = ["EAUTH", "EENVELOPE", "EDNS"];
 
 function createSmtpTransport(config: BridgeConfig) {
+	const secure = config.smtpConnectionMode === "tls";
 	return nodemailer.createTransport({
 		host: config.host,
 		port: config.smtpPort,
-		secure: false,
+		secure,
 		auth: { user: config.user, pass: config.password },
 		tls: { rejectUnauthorized: config.tlsRejectUnauthorized },
-		requireTLS: true,
+		requireTLS: !secure,
 		connectionTimeout: 10_000,
 		greetingTimeout: 10_000,
 		socketTimeout: 30_000,
@@ -42,8 +43,8 @@ function isDefiniteRejection(error: unknown) {
 	return smtpErrorReply || REJECTION_CODES.includes(code ?? "");
 }
 
-export function smtpFailure(error: unknown): SmtpOutcome {
-	const message = safeErrorMessage(error);
+export function smtpFailure(error: unknown, password?: string): SmtpOutcome {
+	const message = safeErrorMessage(error, password);
 	if (isDefiniteRejection(error))
 		return { status: "rejected", reason: message };
 	return {
@@ -86,7 +87,7 @@ export async function submitEmail(
 			rejected,
 		};
 	} catch (error) {
-		return smtpFailure(error);
+		return smtpFailure(error, config.password);
 	} finally {
 		transport.close();
 	}

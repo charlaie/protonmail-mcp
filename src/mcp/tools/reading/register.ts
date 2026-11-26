@@ -10,6 +10,7 @@ import {
 	boundedMessage,
 	messageView,
 	ReadMessageSchema,
+	threadMessagePage,
 } from "@/mail/reading/view.js";
 import { READ_ONLY_TOOL } from "@/mcp/protocol/annotations.js";
 import { jsonResponse } from "@/mcp/protocol/responses.js";
@@ -85,7 +86,7 @@ export function registerReadTools(input: {
 		{
 			title: "Search messages",
 			description:
-				"Search allowed Proton Bridge mailboxes. Returns newest allowed messages by received date with descending UID ties, 10 per page by default. Summary address lists are capped at 20 entries; omitted reports left-out counts. projection=ids returns complete mailbox/UID/UIDVALIDITY references only. Sender policy applies to both projections. Follow nextCursor with identical arguments to continue; null ends the search. Cursors expire after 15 minutes and reset on restart or policy change; omit cursor to restart. New arrivals after the first page are excluded, deletions disappear. Bodies and attachments are omitted. Run protonmail-mcp setup to configure access.",
+				"Search allowed Proton Bridge mailboxes. Returns newest allowed messages by received date with descending UID ties, 10 per page by default. The messages array is capped at 64 KiB, so pages may contain fewer results than requested. Summary address lists are capped at 20 entries; omitted reports left-out counts. projection=ids returns complete mailbox/UID/UIDVALIDITY references only. Sender policy applies to both projections. Follow nextCursor with identical arguments to continue; null ends the search. Cursors expire after 15 minutes and reset on restart or policy change; omit cursor to restart. New arrivals after the first page are excluded, deletions disappear. Bodies and attachments are omitted. Run protonmail-mcp setup to configure access.",
 			inputSchema: SearchMessagesSchema,
 			outputSchema: SearchOutputSchema,
 			annotations: READ_ONLY_TOOL,
@@ -93,12 +94,7 @@ export function registerReadTools(input: {
 		async (query) => {
 			const mail = await mailAccess();
 			const page = await mail.searchMessages(query);
-			return jsonResponse({
-				status: "ok",
-				...(page.projection === "summary"
-					? { ...page, messages: page.messages.map(boundedMessage) }
-					: page),
-			});
+			return jsonResponse({ status: "ok", ...page });
 		},
 	);
 
@@ -144,7 +140,7 @@ export function registerReadTools(input: {
 		{
 			title: "Get thread",
 			description:
-				"Reconstruct an allowed email reply chain using exact Message-ID, References, and In-Reply-To tokens across allowed mailboxes. Bridge internal/external message ID headers, when present, provide identity aliases for reply matching and deduplication; they are not conversation IDs. Standard-header reconstruction remains the fallback. Returns up to limit allowed messages (default 10) in chronological order; limitReached=true means more related messages were found, and the result keeps the requested message plus the newest others. Discovery scans up to 1000 candidates and 100 header searches independently of limit. discoveryComplete=false means the work budget was reached and newer messages may remain undiscovered. Defaults to summaries without bodies; set includeText=true to request bodies. Each bodyStatus explains included or unavailable text. Thread text is limited to 32,000 characters, filled newest first; use get_message for omitted bodies. Bodies over 10 MiB require Proton Mail. Address lists are capped at 20 entries and references keep the 10 newest IDs.",
+				"Reconstruct an allowed email reply chain using exact Message-ID, References, and In-Reply-To tokens across allowed mailboxes. Bridge internal/external message ID headers, when present, provide identity aliases for reply matching and deduplication; they are not conversation IDs. Standard-header reconstruction remains the fallback. Returns up to limit allowed messages (default 10) in chronological order; limitReached=true means more related messages were found than fit the count or 256 KiB message-array budget, and the result keeps the requested message plus the newest others. Discovery scans up to 1000 candidates and 100 header searches independently of limit. discoveryComplete=false means the work budget was reached and newer messages may remain undiscovered. Defaults to summaries without bodies; set includeText=true to request bodies. Each bodyStatus explains included or unavailable text. Thread text is limited to 32,000 characters, filled newest first; use get_message for omitted bodies. Bodies over 10 MiB require Proton Mail. Address lists are capped at 20 entries and references keep the 10 newest IDs.",
 			inputSchema: GetThreadSchema,
 			outputSchema: ThreadOutputSchema,
 			annotations: READ_ONLY_TOOL,
@@ -152,11 +148,17 @@ export function registerReadTools(input: {
 		async (request) => {
 			const mail = await mailAccess();
 			const thread = await mail.getThread(request);
+			const messages = threadMessagePage(
+				thread.messages.map(boundedMessage),
+				request,
+			);
 			return jsonResponse({
 				status: "ok",
 				reconstruction: "best_effort_message_headers",
 				...thread,
-				messages: thread.messages.map(boundedMessage),
+				limitReached:
+					thread.limitReached || messages.length < thread.messages.length,
+				messages,
 			});
 		},
 	);

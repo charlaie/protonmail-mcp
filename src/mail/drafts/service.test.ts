@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { allowAllMessages } from "@/bridge/imap/reading/messages.js";
 import {
@@ -452,6 +453,33 @@ test("content unavailable on an existing UID cannot complete either cleanup path
 		}),
 		/reserved by operation/,
 	);
+});
+
+test("retrying an edit cleanup with a damaged journal leaves the original draft intact", async (t) => {
+	const { drafts, client, store, edit } = await fixture(t);
+	client.deleteFailure = "throw";
+	const record = await drafts.edit({
+		request: await edit(),
+		mailbox: "Drafts",
+		...permissiveDraftChecks,
+	});
+	assert.equal(record.outcome.status, "cleanup_failed");
+	client.deleteFailure = "none";
+	const db = new DatabaseSync(store.path);
+	try {
+		db.exec("DROP INDEX drafts_by_logical_id");
+	} finally {
+		db.close();
+	}
+	await assert.rejects(
+		drafts.retryCleanup(record.operationId, allowAllMessages, allowAllWrites),
+		{ code: "STORAGE_FAILED" },
+	);
+	assert.equal(client.deletions, 1);
+	assert.ok(
+		client.mailboxes.get("Drafts")?.some(({ uid }) => uid === identity.uid),
+	);
+	assert.deepEqual(await drafts.get(record.operationId), record);
 });
 
 test("cleanup retries preserve source and replacement revision checks and detect mailbox resets", async (t) => {

@@ -19,6 +19,24 @@ export const DomainSchema = z
 	)
 	.transform((value) => value.toLowerCase());
 
+export const RecipientLimitSchema = z.number().int().positive();
+
+const OutboundPolicySchema = z
+	.strictObject({
+		allowedRecipientEmails: z
+			.array(z.email().transform((value) => value.toLowerCase()))
+			.default([]),
+		allowedRecipientDomains: z.array(DomainSchema).default([]),
+		maxRecipients: RecipientLimitSchema.optional(),
+	})
+	.refine(
+		(policy) =>
+			policy.allowedRecipientEmails.length > 0 ||
+			policy.allowedRecipientDomains.length > 0 ||
+			policy.maxRecipients !== undefined,
+		"Set at least one outbound recipient restriction, or omit outbound.",
+	);
+
 function inboxWritesAreReadable(policy: {
 	allowedMailboxes: string[];
 	inboxWrites: InboxWritePolicy;
@@ -48,6 +66,7 @@ export const ReadPolicySchema = z
 		requireAttachmentApproval: z.boolean(),
 		inboxWrites: InboxWritePolicySchema,
 		mailboxCreation: z.array(MailboxCreationKindSchema),
+		outbound: OutboundPolicySchema.optional(),
 		createdAt: z.iso.datetime(),
 		updatedAt: z.iso.datetime(),
 	})
@@ -66,6 +85,7 @@ type ReadPolicyInput = {
 	requireAttachmentApproval?: boolean;
 	inboxWrites?: InboxWritePolicy;
 	mailboxCreation?: z.infer<typeof MailboxCreationKindSchema>[];
+	outbound?: ReadPolicy["outbound"];
 };
 
 function unique<T>(values: readonly T[]) {
@@ -85,6 +105,7 @@ export function createReadPolicy(input: ReadPolicyInput) {
 		bridgeUser: input.bridgeUser,
 		inboxWrites: input.inboxWrites ?? { mode: "disabled" },
 		mailboxCreation: input.mailboxCreation ?? [],
+		...(input.outbound === undefined ? {} : { outbound: input.outbound }),
 		requireAttachmentApproval: input.requireAttachmentApproval ?? false,
 		allowedAttachmentExtensions: unique(
 			input.allowedAttachmentExtensions ?? [],

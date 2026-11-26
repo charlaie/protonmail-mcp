@@ -157,6 +157,35 @@ test("HTML-only messages become plain text without changing read flags", async (
 	assert.deepEqual(result.value.flags, ["\\Draft"]);
 });
 
+test("plain-text reads of multipart HTML omit inline image data", async () => {
+	const client = new FakeImap();
+	const message = fixtureMessage(1);
+	message.source = Buffer.from(
+		[
+			"From: trusted@example.com",
+			'Content-Type: multipart/related; boundary="parts"',
+			"",
+			"--parts",
+			"Content-Type: text/html",
+			"",
+			'<p>Here is the illustration.</p><img src="cid:example" alt="Illustration">',
+			"--parts",
+			"Content-Type: image/png",
+			"Content-ID: <example>",
+			"Content-Transfer-Encoding: base64",
+			"",
+			"iVBORw0KGgo=",
+			"--parts--",
+			"",
+		].join("\r\n"),
+	);
+	message.size = message.source.length;
+	client.mailboxes.set("INBOX", [message]);
+	const result = await service(client).getMessage(inboxMessage(1), accepts);
+	assert.equal(result.kind, "found");
+	assert.equal(result.value.text, "Here is the illustration.");
+});
+
 test("message reads enforce the fetched sender and actual source size independently of the envelope", async () => {
 	const client = new FakeImap();
 	const mismatchedSender = fixtureMessage(1, { sender: "trusted@example.com" });
@@ -651,5 +680,14 @@ test("session errors preserve typed refusals and distinguish connection failures
 			throw refusal;
 		}),
 		(error: unknown) => error === refusal,
+	);
+	await assert.rejects(
+		createImapSession(
+			testConfig,
+			() => new FakeImap(),
+		)(async () => {
+			throw new Error(`Bridge rejected ${testConfig.password}`);
+		}),
+		{ code: "OPERATION_FAILED", message: "Bridge rejected [redacted]" },
 	);
 });

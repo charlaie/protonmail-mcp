@@ -14,11 +14,7 @@ import {
 	resolveDraftIdentity,
 } from "./draft-identities.js";
 import { assertMessageMutable, messageIdentityKey } from "./message-claims.js";
-import {
-	isRecordedReplay,
-	operationRecords,
-	selectRecords,
-} from "./records.js";
+import { isRecordedReplay, operationRecords } from "./records.js";
 
 type DraftClaim = Omit<DraftOperation, "draftId">;
 
@@ -32,10 +28,8 @@ const draftRecords = operationRecords(
 	"drafts",
 	DraftOperationSchema,
 	"Draft operation was not found.",
+	"json_extract(record, '$.outcome.status') IN ('appending', 'saved', 'cleanup_failed')",
 );
-
-const LIST_OPEN_DRAFTS_SQL =
-	"SELECT record FROM drafts WHERE json_extract(record, '$.outcome.status') IN ('appending', 'saved', 'cleanup_failed') ORDER BY id LIMIT ? OFFSET ?";
 
 function reserveEditedDraft(
 	db: DatabaseSync,
@@ -150,9 +144,11 @@ export function createDraftJournal({
 	path,
 	use,
 	transaction,
+	checkSchema,
 }: OperationDatabase) {
 	return {
 		path,
+		checkSchema,
 
 		get: (id: string) => use((db) => draftRecords.read(db, id)),
 
@@ -163,15 +159,8 @@ export function createDraftJournal({
 			use((db) => resolveDraftIdentity(db, draftId)),
 
 		list: (limit: number, offset: number) =>
-			use((db) =>
-				selectRecords(
-					db,
-					DraftOperationSchema,
-					LIST_OPEN_DRAFTS_SQL,
-					limit,
-					offset,
-				),
-			),
+			use((db) => draftRecords.listUnresolved(db, limit, offset)),
+		countUnresolved: () => use(draftRecords.countUnresolved),
 
 		claim: (record: DraftClaim, sourceMessageId?: string) =>
 			transaction((db) => claimDraft(db, record, sourceMessageId)),

@@ -134,6 +134,97 @@ test("unsupported journals are refused by every facet without rewriting records"
 	}
 });
 
+test("unsafe journal schemas block new claims while preserving recovery reads", async (t) => {
+	for (const [name, change] of [
+		["missing index", "DROP INDEX drafts_by_logical_id"],
+		[
+			"weakened claim table",
+			"DROP TABLE draft_claims; CREATE TABLE draft_claims (identity TEXT, operation_id TEXT NOT NULL)",
+		],
+	] as const) {
+		await t.test(name, async (t) => {
+			const { journal } = await fixture(t);
+			const send = sendRecord();
+			await journal.sends.prepare(send);
+			const db = new DatabaseSync(journal.sends.path);
+			try {
+				db.exec(change);
+				assert.equal(db.prepare("PRAGMA quick_check").get()?.quick_check, "ok");
+				const before = db
+					.prepare("SELECT * FROM sqlite_schema ORDER BY name")
+					.all();
+				const schemaError = {
+					code: "STORAGE_FAILED",
+					message: /journal schema is missing or has changed/,
+				};
+				await assert.rejects(journal.checkIntegrity(), schemaError);
+				await assert.rejects(
+					journal.sends.claim(send.operationId, send.contentHash),
+					schemaError,
+				);
+				const draft = draftRecord();
+				await assert.rejects(journal.drafts.claim(draft), schemaError);
+				assert.equal(await journal.drafts.get(draft.operationId), null);
+				assert.deepEqual(
+					db.prepare("SELECT * FROM sqlite_schema ORDER BY name").all(),
+					before,
+				);
+				assert.deepEqual(await journal.sends.get(send.operationId), send);
+			} finally {
+				db.close();
+			}
+		});
+	}
+});
+
+test("journal health counts unresolved operations and excludes terminal records", async (t) => {
+	const { journal } = await fixture(t);
+	const draft = draftRecord();
+	const send = sendRecord();
+	const inboxId = randomUUID();
+	await journal.drafts.claim(draft);
+	await journal.sends.prepare(send);
+	await journal.inbox.claim({
+		operationId: inboxId,
+		requestHash: "inbox request",
+		request: {
+			operationId: inboxId,
+			...original,
+			mailbox: "INBOX",
+			change: { action: "mark_read" },
+		},
+		plan: {
+			kind: "flag",
+			flag: "\\Seen",
+			enabled: true,
+			sourceMayDisappear: false,
+		},
+		messageId: null,
+		metadataHash: "inbox metadata",
+		createdAt: send.createdAt,
+		updatedAt: send.updatedAt,
+	});
+	assert.deepEqual((await journal.checkIntegrity()).unresolved, {
+		drafts: 1,
+		sends: 1,
+		inbox: 1,
+	});
+
+	await journal.drafts.saved(draft.operationId, original, "revision");
+	await journal.sends.claim(send.operationId, send.contentHash);
+	await journal.sends.finish(send.operationId, {
+		status: "accepted",
+		accepted: ["recipient@example.com"],
+		rejected: [],
+	});
+	await journal.inbox.abort(inboxId, "cancelled before dispatch");
+	assert.deepEqual((await journal.checkIntegrity()).unresolved, {
+		drafts: 0,
+		sends: 0,
+		inbox: 0,
+	});
+});
+
 test("concurrent startup initializes all journal facets and isolates accounts", async (t) => {
 	const { directory, journal } = await fixture(t);
 	const second = createOperationJournal(account, directory);

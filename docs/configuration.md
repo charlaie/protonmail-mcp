@@ -6,11 +6,13 @@ The version 1 server config contains `bridge` settings and optional `storage` pa
 {
   "version": 1,
   "bridge": {
-    "user": "your-bridge-username",
+    "user": "you@example.com",
     "password": "your-bridge-password",
     "host": "127.0.0.1",
     "imapPort": 1143,
     "smtpPort": 1025,
+    "imapConnectionMode": "starttls",
+    "smtpConnectionMode": "starttls",
     "tlsRejectUnauthorized": false,
     "ownAddresses": []
   },
@@ -21,9 +23,11 @@ The version 1 server config contains `bridge` settings and optional `storage` pa
 }
 ```
 
-`user` and `password` are required. Other Bridge values have the defaults shown. `ownAddresses` contains this account's sender aliases. The Bridge username is included automatically. These addresses are the allowed `from` choices for new emails, forwards, drafts, and reply drafts. They also exclude self from reply-all and validate draft senders. Configure addresses already enabled for sending on your Proton account; adding an address here does not create or enable it in Proton. Restart the MCP server after changing aliases to refresh the advertised choices.
+`user` and `password` are required. Copy the full email address and generated password from Bridge's Mailbox details. Other Bridge values have the defaults shown. `ownAddresses` contains this account's sender aliases. The Bridge username is included automatically. These addresses are the allowed `from` choices for new emails, forwards, drafts, and reply drafts. They also exclude self from reply-all and validate draft senders. Configure addresses already enabled for sending on your Proton account. Restart the MCP server after changing aliases to refresh the advertised choices.
 
 Additional sender addresses must be entered manually during setup. Bridge does not expose an address list over IMAP/SMTP. Its internal GUI gRPC API has an address list, but the GUI normally deletes the connection file after reading it, so it cannot support reliable discovery during a running GUI session. This limitation was confirmed with Bridge 3.27.1. Setup retains saved aliases when editing the same account and starts with an empty alias field when changing the Bridge username.
+
+If the Bridge connection check fails during setup, editing the connection starts from the last attempted settings. You can keep the password when the username matches exactly, or replace it if Bridge changed it. Setup saves changes only after you confirm the settings review.
 
 Relative storage paths resolve beside the config file. Default storage uses the platform's configuration directory: `$XDG_CONFIG_HOME/protonmail-mcp` (or `~/.config/protonmail-mcp`) on Linux, `~/Library/Application Support/protonmail-mcp` on macOS, and `%APPDATA%/protonmail-mcp` on Windows. The default profile uses `read-policy.json` in that directory. Additional profiles use `<config filename>.policy.json` beside their config: `accounts/work.json` uses `accounts/work.json.policy.json`. All profiles default to the `send-operations` directory under the platform configuration directory, where databases are keyed by account. Processes for the same account must share that directory to retain replay protection. Full setup writes explicit absolute paths and refuses to overwrite another account's policy.
 
@@ -33,23 +37,61 @@ Setup validates and stages both files before saving, locks their paths against o
 
 Client configuration installation uses the same path locks while checking the reviewed file, backing it up, and saving the merge. Concurrent installations cannot overwrite each other's reviewed changes. Each backup has a unique `.bak` filename so successive installations retain their separate originals. Other applications that edit the file do not participate in these locks.
 
-## Development storage
+## Journal storage and backups
 
-Only the current formats are supported: config version 1, policy version 3, and journal schema version 1. There are no policy conversions or journal backfills. Run setup to replace an unsupported policy and review all permissions again. Every policy field in the [example](../policy.example.json) is required; unknown fields are rejected.
+The server supports config version 1, policy version 3, and journal schema version 1. Run setup to replace an unsupported policy and review all permissions again. The fields in the version 3 policy example are required. Unknown fields are rejected. [Policy example](../policy.example.json)
 
 Unversioned and unsupported journals are refused without rewriting their records. Preserve them for manual inspection of prior writes. After resolving pending operations, configure a separate `storage.operationsDirectory` for a fresh development state. A fresh, deleted, or stale-restored journal loses replay protection for earlier operations. Do not retry prior writes under new operation IDs just because a new journal has no record of them.
 
 Saved absolute storage paths remain in effect, and setup reuses them. To change locations, edit `storage.policyFile` and `storage.operationsDirectory` directly in the config. Preserve prior journals for recovery; no files are moved automatically.
 
+Every profile for an account should use the same exact Bridge username and the same operation directory. The SQLite filename is keyed by the configured username, so substituting an alias or changing its spelling selects a different journal. Configure additional sending addresses under `ownAddresses`.
+
+1. Stop every MCP server using the operation directory before taking a backup. Run `protonmail-mcp doctor --config /absolute/path/config.json` and check its journal result.
+2. Copy the operation directory as a unit along with the matching config and policy. Store the backup privately. The config contains a Bridge password, and the journal can contain recipient addresses, attachment metadata, message IDs, and operation outcomes.
+3. Before restoring, preserve the current files. Check whether the backup includes every write attempt. If any attempt happened after the backup, keep mail-changing tools disabled while you inspect the current journal and reconcile the operation IDs with Proton Mail. An old backup can make a previously attempted operation look new.
+
+Keep the full journal as it grows. Deleting old operation rows or claims can undo replay protection.
+
+Run `protonmail-mcp doctor --json` to monitor the journal. Doctor verifies the expected SQLite schema and runs a full integrity check. The journal result reports `storage.fileBytes` for the main SQLite file and `storage.availableBytes` for free space available on its filesystem. Track these values over time to budget space for the journal and its backups.
+
+The journal result also reports `unresolved.drafts`, `unresolved.sends`, and `unresolved.inbox` using the same criteria as the recovery tools. A count indicates available recovery records. It can include sends waiting for approval and operations still running. Review the records before retrying a write.
+
+Before recording a new operation or dispatch claim, the server verifies the journal schema inside the write transaction. It also checks the schema before deleting the original draft after an edit or send. A missing or changed schema stops cleanup, and a previously accepted send stays accepted. Existing operation records can still be inspected when their tables remain readable.
+
 ## Access policy
 
 The [policy example](../policy.example.json) shows version 3. `allowedTools` is an exact allowlist; `[]` grants no tools while the policy is valid. The tool names are listed in the [tool reference](tool-reference.md).
 
+For a new profile, setup preselects mailbox and message reads plus attachment metadata. It starts with Inbox where Bridge lists it. To enable a mail-changing tool, choose individual tools and select the specific grant. Setup loads existing grants when editing a profile.
+
 `allowedMailboxes` contains exact Bridge paths. Both sender lists empty means all senders in those mailboxes. Otherwise a sender matches an exact email OR an exact domain. Sender restrictions also apply to draft reads and edits, so include your own sender address or domain when appropriate.
+
+The separate `list_mailboxes` grant exposes folder names, flags, and available message counts across the Bridge account so the client can show which paths are readable. Mailbox and sender restrictions apply to message access. If there is no valid policy for the account, the server offers mailbox listing and local operation inspection to help with setup and recovery.
 
 `allowedAttachmentExtensions` contains extensions with leading dots, such as `.pdf` or `.zip`; `*` permits all files, including extensionless files. Downloads also require `get_attachment` in `allowedTools`. Attachment metadata is independent of download permission. The wizard defaults new download grants to requiring approval.
 
 `inboxWrites` is disabled by default. An enabled policy grants individual actions and exact writable mailbox paths, each of which must already be readable. Inbox changes also require `manage_message` in `allowedTools`. These actions have no per-action human approval. Sending always has a separate mandatory approval.
+
+### Outbound recipients
+
+Use `setup --section permissions` to set optional restrictions when you grant sending tools. To configure them manually, add an `outbound` field to the policy.
+
+```json
+{
+  "outbound": {
+    "allowedRecipientEmails": ["billing@vendor.example"],
+    "allowedRecipientDomains": ["example.com"],
+    "maxRecipients": 5
+  }
+}
+```
+
+When either allowlist is populated, each recipient must match an exact listed email address or domain, case-insensitively. Domain grants cover the listed domain only. With both lists empty, the count limit can still apply. `maxRecipients` counts every To, Cc, and Bcc entry, including duplicates. Set at least one restriction or omit `outbound`. Existing policies without the field retain their current behavior.
+
+The restriction applies to new messages, drafts at send time, and forwards. Draft editing can save a recipient list for the user to review. The server checks the current restriction before eliciting approval and again before SMTP submission. A recipient grant still requires the send tool grant and a separate approval.
+
+### Mailbox and draft changes
 
 Folder and label creation requires `create_mailbox` in `allowedTools` and the corresponding kind in `mailboxCreation`, such as `["folder", "label"]`. The policy constructor defaults this field to `[]`. Setup offers these grants separately from message actions. Creation applies to custom mailboxes under Bridge's advertised `Folders` and `Labels` namespaces. It does not grant read or message-write access to the resulting path. Add those exact paths through setup before reading or organizing mail in them. Creation has no per-action approval once granted.
 
@@ -61,7 +103,11 @@ When authorization fails before a command is sent, draft operations become `reje
 
 ## Advanced connection settings
 
-STARTTLS remains mandatory for both IMAP and SMTP. Certificate verification can be disabled only for literal loopback IPs or `localhost`, which is pinned to `127.0.0.1`. Remote hosts require `bridge.tlsRejectUnauthorized: true` and a trusted certificate. A remote self-signed certificate must be explicitly trusted, for example through Node's `NODE_EXTRA_CA_CERTS`.
+Match `bridge.imapConnectionMode` and `bridge.smtpConnectionMode` to the respective modes in Proton Mail Bridge. Each defaults to `"starttls"`. Use `"tls"` when Bridge shows SSL for that protocol. Setup offers both under advanced connection settings. Copy both port numbers from Bridge. TLS is required in either mode.
+
+Certificate verification can be disabled only for literal loopback IPs or `localhost`, which is pinned to `127.0.0.1`. Remote hosts require `bridge.tlsRejectUnauthorized: true` and a trusted certificate. A remote self-signed certificate must be explicitly trusted, for example through Node's `NODE_EXTRA_CA_CERTS`.
+
+Each running MCP server allows eight active IMAP sessions, including connections being opened or closed. A request that would open a ninth session returns a retryable `OPERATION_BUSY` before connecting. Wait for an active request to finish and retry using the same operation ID for a write.
 
 ## Client integration
 

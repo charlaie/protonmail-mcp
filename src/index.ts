@@ -30,6 +30,7 @@ import { GetMessageSchema } from "@/mail/identity.js";
 import { createServer } from "@/mcp/server.js";
 import { createToolAccess } from "@/policy/access.js";
 import { safeErrorMessage } from "@/shared/errors.js";
+import { version } from "@/shared/version.js";
 
 const entryPath = fileURLToPath(import.meta.url);
 
@@ -83,6 +84,7 @@ function usage() {
 		"  --output <path>                          Save a new client configuration snippet",
 		"  --install <path>                         Preview and merge into a client config after confirmation",
 		"  --help                                   Show this help",
+		"  --version                                Show the installed version",
 	].join("\n");
 }
 
@@ -102,11 +104,16 @@ async function main() {
 			install: { type: "string" },
 			json: { type: "boolean" },
 			help: { type: "boolean", short: "h" },
+			version: { type: "boolean", short: "v" },
 		},
 	});
 	const [rawCommand = "serve", ...args] = positionals;
 	if (values.help || rawCommand === "help") {
 		console.log(usage());
+		return;
+	}
+	if (values.version) {
+		console.log(version);
 		return;
 	}
 
@@ -304,7 +311,7 @@ async function runBridgeCommand(
 			query: queryWords.length ? queryWords.join(" ") : undefined,
 			limit: 10,
 		});
-		printJson((await mail.searchMessages(request)).messages);
+		printJson((await mail.searchMessages(request, "diagnostic")).messages);
 		return;
 	}
 

@@ -178,14 +178,12 @@ class ThreadAssembly {
 
 	/** Keeps the anchor and the newest other members, in chronological order. */
 	newest(anchor: ThreadMessage, limit: number) {
-		const members = this.chronological();
-		if (members.length <= limit) return members;
 		const anchorMember = this.memberOf(anchor);
+		const members = this.chronological();
+		if (members.length <= limit && anchorMember === anchor) return members;
 		const others = members.filter((member) => member !== anchorMember);
-		const kept = new Set(others.slice(others.length - (limit - 1)));
-		return members.filter(
-			(member) => member === anchorMember || kept.has(member),
-		);
+		const kept = others.slice(Math.max(0, others.length - (limit - 1)));
+		return [anchor, ...kept].sort(compareChronologically);
 	}
 
 	private memberOf(message: ThreadMessage) {
@@ -237,7 +235,7 @@ async function searchThreadHeaders(
 		{ or: ids.flatMap(threadSearchTerms) },
 		{ uid: true },
 	);
-	if (uids === false)
+	if (!uids)
 		throw new Error(
 			`Proton Bridge could not search thread headers in ${mailbox}. Try again.`,
 		);

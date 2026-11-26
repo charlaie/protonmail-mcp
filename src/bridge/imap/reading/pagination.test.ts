@@ -50,6 +50,60 @@ function fixture() {
 	};
 }
 
+test("large summaries use byte-bounded pages without skipping matches", async () => {
+	const { context } = fixture();
+	const recipients = Array.from({ length: 25 }, (_, index) => ({
+		name: "\u0001".repeat(200),
+		address: `recipient${index}@example.com`,
+	}));
+	context.client.mailboxes.set(
+		"INBOX",
+		Array.from({ length: 14 }, (_, index) => {
+			const message = fixtureMessage(index + 1, {
+				sender: "trusted@example.com",
+			});
+			return {
+				...message,
+				envelope: { ...message.envelope, to: recipients, cc: recipients },
+			};
+		}),
+	);
+	const request = SearchMessagesSchema.parse({ mailbox: "INBOX", limit: 100 });
+	const actual: number[] = [];
+	let cursor: string | undefined;
+	do {
+		const page = await searchMessagePage({
+			...context,
+			request: { ...request, cursor },
+		});
+		assert.ok(page.projection === "summary");
+		assert.ok(page.messages.length > 0 && page.messages.length < 14);
+		assert.ok(Buffer.byteLength(JSON.stringify(page.messages)) <= 64 * 1024);
+		assert.ok(
+			page.messages.every(
+				(message) => message.omitted?.to === 5 && message.to.length === 20,
+			),
+		);
+		actual.push(...page.messages.map(({ uid }) => uid));
+		assert.ok(actual.length <= 14);
+		cursor = page.nextCursor ?? undefined;
+	} while (cursor);
+	assert.deepEqual(
+		actual,
+		Array.from({ length: 14 }, (_, index) => 14 - index),
+	);
+
+	const diagnostic = await searchMessagePage({
+		...context,
+		request,
+		presentation: "diagnostic",
+	});
+	assert.ok(diagnostic.projection === "summary");
+	assert.equal(diagnostic.messages.length, 14);
+	assert.equal(diagnostic.messages[0]?.to.length, 25);
+	assert.equal(diagnostic.nextCursor, null);
+});
+
 for (const projection of ["summary", "ids"] satisfies ("summary" | "ids")[]) {
 	test(`${projection}: every allowed result across >100 messages, received order and equal-date ties`, async () => {
 		const { context, messages } = fixture();
@@ -110,6 +164,8 @@ test("opaque cursors bind filters, projection, page size, mailbox, account and p
 		{ request: { ...request, subject: "other", cursor: nextCursor } },
 		{ request: { ...request, since: "2026-01-01", cursor: nextCursor } },
 		{ request: { ...request, before: "2026-01-01", cursor: nextCursor } },
+		{ request: { ...request, unread: false, cursor: nextCursor } },
+		{ request: { ...request, starred: true, cursor: nextCursor } },
 		{
 			request: SearchMessagesSchema.parse({
 				...request,
@@ -149,6 +205,52 @@ test("opaque cursors bind filters, projection, page size, mailbox, account and p
 		);
 	}
 	assert.equal(context.client.searches.length, searches);
+});
+
+test("search combines unread and starred filters and preserves explicit false values", async () => {
+	const { context } = fixture();
+	context.client.mailboxes.set("INBOX", [
+		{
+			...fixtureMessage(1, { sender: "trusted@example.com" }),
+			flags: new Set(),
+		},
+		{
+			...fixtureMessage(2, { sender: "trusted@example.com" }),
+			flags: new Set(["\\Seen"]),
+		},
+		{
+			...fixtureMessage(3, { sender: "trusted@example.com" }),
+			flags: new Set(["\\Flagged"]),
+		},
+		{
+			...fixtureMessage(4, { sender: "trusted@example.com" }),
+			flags: new Set(["\\Seen", "\\Flagged"]),
+		},
+		{
+			...fixtureMessage(5, { sender: "denied@example.com" }),
+			flags: new Set(["\\Flagged"]),
+		},
+	]);
+	for (const [unread, starred, uid] of [
+		[true, false, 1],
+		[false, false, 2],
+		[true, true, 3],
+		[false, true, 4],
+	] as const) {
+		const page = await searchMessagePage({
+			...context,
+			request: SearchMessagesSchema.parse({
+				mailbox: "INBOX",
+				unread,
+				starred,
+			}),
+		});
+		assert.deepEqual(
+			page.messages.map(({ uid }) => uid),
+			[uid],
+		);
+		assert.equal(page.nextCursor, null);
+	}
 });
 
 test("expiry is fixed to the first page, and omitting cursor restarts", async () => {

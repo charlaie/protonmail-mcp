@@ -7,6 +7,8 @@ import {
 import type { ImapClient } from "@/bridge/imap/session.js";
 import { GetMessageSchema } from "@/mail/identity.js";
 import { MessageSummarySchema } from "@/mail/message.js";
+import { listPage } from "@/mail/reading/list-page.js";
+import { boundedMessage } from "@/mail/reading/view.js";
 import { hashContent } from "@/shared/content-hash.js";
 import {
 	SEARCH_CURSOR_TTL_MS,
@@ -38,6 +40,7 @@ export const SearchPageSchema = z.discriminatedUnion("projection", [
 	}),
 ]);
 export type SearchPage = z.infer<typeof SearchPageSchema>;
+export type SearchPresentation = "mcp" | "diagnostic";
 
 function position(message: FetchMessageObject): SearchPosition {
 	return { time: messageReceivedTime(message), uid: message.uid };
@@ -54,15 +57,19 @@ export async function searchMessagePage(input: {
 	account: string;
 	policyFingerprint: string;
 	cursors: SearchCursorCodec;
+	presentation?: SearchPresentation;
 }): Promise<SearchPage> {
 	const { client, request, accepts, cursors } = input;
+	const presentation = input.presentation ?? "mcp";
+	const query = buildSearchQuery(request);
 	const binding = hashContent({
 		account: input.account,
 		policy: input.policyFingerprint,
 		mailbox: request.mailbox,
-		query: buildSearchQuery(request),
+		query,
 		projection: request.projection,
 		limit: request.limit,
+		presentation,
 	});
 	const cursor =
 		request.cursor === undefined
@@ -73,8 +80,8 @@ export async function searchMessagePage(input: {
 	const uidValidity = mailbox.uidValidity.toString();
 	const ceiling = cursor?.ceiling ?? mailbox.uidNext - 1;
 	const expiresAt = cursor?.expiresAt ?? cursors.now() + SEARCH_CURSOR_TTL_MS;
-	const uids = await client.search(buildSearchQuery(request), { uid: true });
-	if (uids === false)
+	const uids = await client.search(query, { uid: true });
+	if (!uids)
 		throw new Error(
 			"Proton Bridge could not complete the message search. Try again.",
 		);
@@ -93,9 +100,9 @@ export async function searchMessagePage(input: {
 			.slice(0, request.limit + 1);
 	}
 	const page = newest.slice(0, request.limit);
-	const last = page.at(-1);
-	const nextCursor =
-		newest.length > request.limit && last
+	function nextCursor(count: number) {
+		const last = page[count - 1];
+		return newest.length > count && last
 			? cursors.encode({
 					version: 1,
 					binding,
@@ -105,22 +112,36 @@ export async function searchMessagePage(input: {
 					after: position(last),
 				})
 			: null;
-	if (request.projection === "ids")
-		return {
-			projection: "ids",
-			nextCursor,
-			messages: page.map(({ uid }) => ({
+	}
+	function withinBudget<Item>(messages: Item[]) {
+		return presentation === "mcp"
+			? listPage(messages, { offset: 0, limit: request.limit }).items
+			: messages;
+	}
+	if (request.projection === "ids") {
+		const messages = withinBudget(
+			page.map(({ uid }) => ({
 				mailbox: request.mailbox,
 				uid,
 				uidValidity,
 			})),
+		);
+		return {
+			projection: "ids",
+			nextCursor: nextCursor(messages.length),
+			messages,
 		};
+	}
+	const summaries = page.map((message) => ({
+		mailbox: request.mailbox,
+		...messageSummary(message, uidValidity),
+	}));
+	const messages = withinBudget(
+		presentation === "mcp" ? summaries.map(boundedMessage) : summaries,
+	);
 	return {
 		projection: "summary",
-		nextCursor,
-		messages: page.map((message) => ({
-			mailbox: request.mailbox,
-			...messageSummary(message, uidValidity),
-		})),
+		nextCursor: nextCursor(messages.length),
+		messages,
 	};
 }

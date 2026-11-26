@@ -310,6 +310,7 @@ export function createDraftService(
 		)
 			return record;
 
+		await store.checkSchema();
 		const source = record.source;
 		const replacement = record.outcome;
 		try {
@@ -319,7 +320,7 @@ export function createDraftService(
 		} catch (error) {
 			return store.cleanup(record.operationId, {
 				status: "cleanup_failed",
-				reason: safeErrorMessage(error),
+				reason: safeErrorMessage(error, config.password),
 			});
 		}
 		return store.cleanup(record.operationId, { status: "completed" });
@@ -349,7 +350,10 @@ export function createDraftService(
 		} catch (error) {
 			// This owner has not invoked APPEND. Keep the UUID terminal while
 			// releasing the original message for a newly reviewed operation.
-			return store.reject(input.operationId, safeErrorMessage(error));
+			return store.reject(
+				input.operationId,
+				safeErrorMessage(error, config.password),
+			);
 		}
 
 		const saved = await appendAndVerify(

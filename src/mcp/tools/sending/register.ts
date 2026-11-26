@@ -19,6 +19,7 @@ import {
 	DESTRUCTIVE_WRITE_TOOL,
 	READ_ONLY_TOOL,
 } from "@/mcp/protocol/annotations.js";
+import { requestClientCapabilities } from "@/mcp/protocol/client-capabilities.js";
 import type { ApprovalController } from "@/mcp/protocol/elicitation.js";
 import {
 	jsonResponse,
@@ -129,6 +130,23 @@ export function registerSendTools(input: {
 }) {
 	const { server, config, sends, approval, workflow } = input;
 	const sender = { from: configuredSenderSchema(config).optional() };
+	const checkApprovalSupport = (ctx: ServerContext) => () => {
+		const elicitation = requestClientCapabilities(server, ctx)?.elicitation;
+		// The MCP SDK accepts a bare elicitation declaration as form support.
+		if (
+			elicitation &&
+			typeof elicitation === "object" &&
+			(("form" in elicitation && elicitation.form !== undefined) ||
+				!("url" in elicitation) ||
+				elicitation.url === undefined)
+		)
+			return;
+		throw new MailError(
+			"APPROVAL_DENIED",
+			"This client does not support MCP form elicitation. Use a client with approval forms or send the message in Proton Mail.",
+			"configure",
+		);
+	};
 
 	server.registerTool(
 		"send_email",
@@ -142,7 +160,11 @@ export function registerSendTools(input: {
 		},
 		async (request, ctx) =>
 			sendWorkflowResponse(
-				await workflow.email(request, requestApprovalFrom(approval, ctx)),
+				await workflow.email(
+					request,
+					requestApprovalFrom(approval, ctx),
+					checkApprovalSupport(ctx),
+				),
 			),
 	);
 
@@ -158,7 +180,11 @@ export function registerSendTools(input: {
 		},
 		async (request, ctx) =>
 			sendWorkflowResponse(
-				await workflow.forward(request, requestApprovalFrom(approval, ctx)),
+				await workflow.forward(
+					request,
+					requestApprovalFrom(approval, ctx),
+					checkApprovalSupport(ctx),
+				),
 			),
 	);
 
@@ -174,7 +200,11 @@ export function registerSendTools(input: {
 		},
 		async (request, ctx) =>
 			sendWorkflowResponse(
-				await workflow.draft(request, requestApprovalFrom(approval, ctx)),
+				await workflow.draft(
+					request,
+					requestApprovalFrom(approval, ctx),
+					checkApprovalSupport(ctx),
+				),
 			),
 	);
 
@@ -188,12 +218,7 @@ export function registerSendTools(input: {
 			description:
 				"List prepared, uncertain, partial, or accepted sends needing cleanup from this account's journal. Returns no body. Paginate with limit and offset. Never submits or deletes mail.",
 		},
-		async (page) =>
-			operationPageResponse(
-				await sends.list(page.limit, page.offset),
-				page,
-				publicSendRecord,
-			),
+		async (page) => operationPageResponse(sends.list, page, publicSendRecord),
 	);
 
 	server.registerTool(

@@ -52,6 +52,26 @@ test("SMTP uses the selected alias in both From and the envelope", async (t) => 
 	assert.deepEqual(smtp.mailFrom, [`MAIL FROM:<${alias}>`]);
 });
 
+test("SMTP can authenticate and submit using implicit TLS", {
+	timeout: 10_000,
+}, async (t) => {
+	const smtp = await createSmtpTestServer(t, "accepted", "tls");
+	const config = {
+		...testConfig,
+		smtpPort: smtp.port,
+		smtpConnectionMode: "tls",
+	} satisfies typeof testConfig;
+	assert.equal(await verifySmtpConnection(config), true);
+	assert.deepEqual(smtp.messages, []);
+	const result = await submitEmail(
+		config,
+		message,
+		"<tls-operation@example.com>",
+	);
+	assert.equal(result.status, "accepted");
+	assert.equal(smtp.messages.length, 1);
+});
+
 for (const scenario of [
 	"accepted",
 	"partial",
@@ -132,5 +152,15 @@ test("a CONN socket error cannot establish that SMTP did not accept DATA", () =>
 		smtpFailure({ code: "EAUTH", command: "AUTH PLAIN", responseCode: 535 })
 			.status,
 		"rejected",
+	);
+	assert.deepEqual(
+		smtpFailure(
+			Object.assign(
+				new Error(`Authentication failed for ${testConfig.password}`),
+				{ code: "EAUTH" },
+			),
+			testConfig.password,
+		),
+		{ status: "rejected", reason: "Authentication failed for [redacted]" },
 	);
 });

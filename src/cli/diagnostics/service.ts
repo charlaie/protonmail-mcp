@@ -8,8 +8,15 @@ import { loadReadPolicy } from "@/policy/store.js";
 import { safeErrorMessage } from "@/shared/errors.js";
 import { checkMcpStartup } from "./mcp.js";
 
+type DiagnosticDetails = {
+	message: string;
+	storage?: { fileBytes: number; availableBytes: number };
+	unresolved?: { drafts: number; sends: number; inbox: number };
+};
+type DiagnosticOperation = () => Promise<string | DiagnosticDetails>;
+
 export type DiagnosticResult =
-	| { check: string; status: "passed"; message: string }
+	| ({ check: string; status: "passed" } & DiagnosticDetails)
 	| { check: string; status: "failed"; message: string; fix: string }
 	| { check: string; status: "unverified"; message: string };
 
@@ -29,13 +36,18 @@ const CONNECTION_FAILURE_HINTS: { pattern: RegExp; hint: string }[] = [
 		hint: "Bridge certificate verification failed. Check the host and TLS settings in this configuration.",
 	},
 	{
+		pattern:
+			/STARTTLS|wrong version number|SSL routines|greeting never received/i,
+		hint: "Check that the configuration's Bridge connection mode and ports match Proton Mail Bridge. Bridge calls implicit TLS SSL.",
+	},
+	{
 		pattern: /timeout|timed out/i,
 		hint: "Bridge did not respond in time. Check that it is running and that the host and ports are correct.",
 	},
 ];
 
 export function connectionFailureMessage(error: unknown, password: string) {
-	const message = safeErrorMessage(error).split(password).join("[redacted]");
+	const message = safeErrorMessage(error, password);
 	const known = CONNECTION_FAILURE_HINTS.find(({ pattern }) =>
 		pattern.test(message),
 	);
@@ -68,14 +80,14 @@ export async function diagnoseServer(
 	async function check(
 		name: string,
 		fix: string,
-		operation: () => Promise<string>,
+		operation: DiagnosticOperation,
 	) {
 		results.push(await runCheck(name, fix, password, operation));
 	}
 
 	await check(
 		"imap",
-		"Open Bridge and check bridge.user, bridge.password, bridge.host and bridge.imapPort.",
+		"Open Bridge and check bridge.user, bridge.password, bridge.host, bridge.imapPort, and bridge.imapConnectionMode.",
 		async () => {
 			mailboxes = await imap.listMailboxes();
 			return `Authenticated; ${mailboxes.length} mailboxes found.`;
@@ -83,7 +95,7 @@ export async function diagnoseServer(
 	);
 	await check(
 		"smtp",
-		"Check bridge.smtpPort and Bridge credentials.",
+		"Check bridge.smtpPort, bridge.smtpConnectionMode, and Bridge credentials.",
 		async () => {
 			await verifySmtp();
 			return "Authenticated without sending a message. Sender acceptance and delivery remain untested.";
@@ -98,11 +110,15 @@ export async function diagnoseServer(
 		"journal",
 		"Restore access to storage.operationsDirectory. Keep the existing journal when repairing configuration.",
 		async () => {
-			await createOperationJournal(
+			const { unresolved, ...storage } = await createOperationJournal(
 				config.bridge.user,
 				config.storage.operationsDirectory,
 			).checkIntegrity();
-			return "Account journal is accessible and passed SQLite integrity checks.";
+			return {
+				message: `Journal schema and SQLite integrity checks passed. The journal is ${storage.fileBytes} bytes. The filesystem has ${storage.availableBytes} bytes available. Unresolved operations: ${unresolved.drafts} drafts, ${unresolved.sends} sends, ${unresolved.inbox} inbox.`,
+				storage,
+				unresolved,
+			};
 		},
 	);
 	await check(
@@ -123,10 +139,15 @@ async function runCheck(
 	check: string,
 	fix: string,
 	password: string,
-	operation: () => Promise<string>,
+	operation: DiagnosticOperation,
 ): Promise<DiagnosticResult> {
 	try {
-		return { check, status: "passed", message: await operation() };
+		const result = await operation();
+		return {
+			check,
+			status: "passed",
+			...(typeof result === "string" ? { message: result } : result),
+		};
 	} catch (error) {
 		return {
 			check,

@@ -32,7 +32,7 @@ export async function findMessageCopies(
 		{ header: { "Message-ID": messageId } },
 		{ uid: true },
 	);
-	if (uids === false)
+	if (!uids)
 		throw new MailError(
 			"CONNECTION_FAILED",
 			"Could not search the mailbox. The operation remains uncertain.",

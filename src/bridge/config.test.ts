@@ -7,6 +7,46 @@ const credentials = {
 	password: "test-password",
 };
 
+test("legacy settings default to STARTTLS and only encrypted modes are allowed", () => {
+	const defaults = ConfigSchema.parse(credentials);
+	assert.equal(defaults.imapConnectionMode, "starttls");
+	assert.equal(defaults.smtpConnectionMode, "starttls");
+	const mixed = ConfigSchema.parse({
+		...credentials,
+		imapConnectionMode: "tls",
+	});
+	assert.equal(mixed.imapConnectionMode, "tls");
+	assert.equal(mixed.smtpConnectionMode, "starttls");
+	assert.equal(
+		ConfigSchema.safeParse({ ...credentials, smtpConnectionMode: "plain" })
+			.success,
+		false,
+	);
+	assert.equal(
+		ConfigSchema.safeParse({
+			...credentials,
+			imapConnectionMode: "tls",
+			smtpConnectionMode: "tls",
+			host: "remote.example",
+		}).success,
+		false,
+	);
+});
+
+test("Bridge usernames can round-trip through saved config as sender addresses", () => {
+	assert.equal(
+		ConfigSchema.safeParse({ ...credentials, user: "me" }).success,
+		false,
+	);
+	const parsed = ConfigSchema.parse({
+		...credentials,
+		user: " Me@Example.COM ",
+	});
+	assert.equal(parsed.user, "Me@Example.COM");
+	assert.deepEqual(parsed.ownAddresses, ["me@example.com"]);
+	assert.deepEqual(ConfigSchema.parse(parsed), parsed);
+});
+
 test("insecure TLS is restricted to literal loopback hosts, with localhost pinned to IPv4", () => {
 	for (const host of [
 		"127.0.0.1",

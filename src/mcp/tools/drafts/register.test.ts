@@ -176,7 +176,7 @@ test("journal metadata remains available during policy outage, pagination ends, 
 		edited,
 	);
 	const listed = ListDraftOperationsOutputSchema.parse(
-		await callTool("list_draft_operations", {}),
+		await callTool("list_draft_operations", { limit: 1 }),
 	);
 	assert.ok("operations" in listed);
 	assert.equal(listed.operations.length, 1);

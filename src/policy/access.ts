@@ -1,5 +1,5 @@
 import { MailError } from "@/shared/mail-error.js";
-import { readPolicyStatus } from "./enforcement.js";
+import { readPolicyStatus, requireAllowedRecipients } from "./enforcement.js";
 import type { ReadPolicy } from "./schema.js";
 import { loadReadPolicy, loadReadPolicySync } from "./store.js";
 import { isPolicyIndependentTool, type ToolName } from "./tools.js";
@@ -55,18 +55,28 @@ function loadVisibilityPolicy(policyFile: string | undefined) {
 export function createToolAccess(account: string, policyFile?: string) {
 	const visibilityPolicy = loadVisibilityPolicy(policyFile);
 
+	async function loadAllowedPolicy(name: ToolName) {
+		let policy: ReadPolicy | null;
+		try {
+			policy = await loadReadPolicy(policyFile);
+		} catch (error) {
+			if (isPolicyIndependentTool(name)) return null;
+			throw error;
+		}
+		requireToolPermission(policy, account, name);
+		return policy;
+	}
+
 	return {
 		visible: (name: ToolName) => canUseTool(visibilityPolicy, account, name),
-
 		async require(name: ToolName) {
-			let policy: ReadPolicy | null;
-			try {
-				policy = await loadReadPolicy(policyFile);
-			} catch (error) {
-				if (isPolicyIndependentTool(name)) return;
-				throw error;
-			}
-			requireToolPermission(policy, account, name);
+			await loadAllowedPolicy(name);
+		},
+		async requireSendEmail(
+			message: Parameters<typeof requireAllowedRecipients>[1],
+		) {
+			const policy = await loadAllowedPolicy("send_email");
+			if (policy) requireAllowedRecipients(policy, message);
 		},
 	};
 }

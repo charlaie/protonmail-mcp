@@ -13,13 +13,13 @@ This tracks gaps after the draft/send reliability work. Automated checks passed,
 - [ ] General HTML composition and editing arbitrary rich drafts, if a concrete use case justifies them.
 - [x] Support creating folders and labels. `create_mailbox` uses explicit tool and creation-kind grants, supports nested folders, and checks existing paths before creation. New mailboxes require separate read and message-write grants. Live Bridge synchronization checks remain outstanding.
 - [ ] Support archive, Trash, move, and label actions starting from All Mail and Starred. Resolve the message to its actual source folder and recheck identity and source/destination permissions before writing. Refuse ambiguous matches and preserve unrelated labels and stars. These placement actions currently require the source folder; read/star changes already work through views.
-- [ ] Search pagination, unread/flag filters, batch reads, and reliable traversal beyond the current 100-result limit per mailbox.
+- [x] Add paginated search, unread and starred filters, and batch reads. Each search page re-evaluates matching messages under the current policy.
 - [x] Use Bridge metadata for better message identity and thread reconstruction. Optional `X-Pm-Internal-Id` and `X-Pm-External-Id` aliases connect synthetic reply references and deduplicate mailbox appearances. Standard Message-ID, References, and In-Reply-To traversal remains the fallback. Mailbox and sender restrictions apply to both paths; this remains best-effort reconstruction, not Proton's native conversation grouping. Live Bridge header checks remain outstanding.
 - [x] Add a stable logical draft identifier across edits. Draft reads and operation records expose an account-local `draftId`; read/edit/send tools accept it and resolve the latest confirmed replacement through the shared journal. Existing physical identities remain supported. Uncertain APPEND blocks resolution, and revision, UIDVALIDITY, policy and send protections still apply. Live Bridge checks remain outstanding.
 - [x] Allow choosing a configured sender alias for new emails, forwards, drafts, and reply drafts. Tool schemas advertise the configured `from` choices; send approval and operation hashes bind the selected sender. Edits preserve the saved sender. Live Bridge alias validation remains outstanding.
 - [ ] Add explicit Reply-To composition after validating Bridge preservation for Proton and external recipients. Investigate importance and sensitivity separately according to Bridge support.
 - [x] Remove the fixed incoming attachment extension registry. Raw downloads support arbitrary extensions and extensionless files under an explicit wildcard or specific suffix grants, preserve declared MIME types, and use a uniform 5 MiB decoded limit. Existing policies keep their restrictions.
-- [ ] Improve client attachment delivery and previews. The receiving client still handles parsing, rendering, and OCR; named inline text parts that the downloader may transform remain refused.
+- [ ] Improve client attachment delivery and previews. The receiving client still handles parsing, rendering, and OCR. Downloads preserve original bytes for named inline text.
 - [x] Add file-based account configuration, Clack setup, per-tool grants, client configuration generators, and doctor. Each account uses a separate config and policy; processes for the same account share a journal.
 - [ ] Consider managed sign-in, remote deployment, centralized action permissions, and shared-account roles if this becomes a hosted or team product.
 - [ ] Consider an integrated composition and recovery interface with message links, attachment previews, and clear operation outcomes.
@@ -27,10 +27,13 @@ This tracks gaps after the draft/send reliability work. Automated checks passed,
 ## Guarantees to improve or validate
 
 - [ ] Complete the [live Bridge and client release checklist](docs/draft-send-release-checklist.md), including Proton web/mobile synchronization and full approval presentation in every supported client.
-- [ ] Add an independent outbound policy: recipient/domain allowlists, external-recipient restrictions, recipient-count limits, and local sending quotas. Read-policy sender restrictions do not restrict outgoing destinations.
+- [x] Add outbound recipient address and exact-domain allowlists and per-message recipient caps. The same checks apply to new mail, forwarded mail, and drafts at send time.
+- [ ] Consider time-based sending quotas for accounts that need to limit send volume.
 - [ ] Validate that approval clients show every recipient and the complete body. The server verifies a single-use, content-bound approval response, but cannot prove what a person actually saw or whether a client supplied approval automatically.
 - [ ] Add an audit system if required: approver identity, tamper-evident records, and a defined retention policy. The SQLite journal currently stores recovery metadata and hashes, not complete approved message contents or human identity.
-- [ ] Add journal backup/restore guidance or tooling, health monitoring, and a safe storage-growth plan. Do not prune claims in a way that re-enables attempted operations.
+- [x] Document journal backups, stale restore risks, and the need to retain operation claims.
+- [x] Report journal file size and available filesystem space through doctor.
+- [ ] Investigate safe journal compaction that preserves operation claims.
 - [ ] Investigate safe resolution of operations that remain uncertain without a matching saved message. Do not treat no search match as proof that an external write failed.
 
 ## Limits that remain part of the contract

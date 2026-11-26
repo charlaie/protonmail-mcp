@@ -1,9 +1,4 @@
-import {
-	type CallToolResult,
-	CLIENT_CAPABILITIES_META_KEY,
-	isSpecType,
-	type ServerContext,
-} from "@modelcontextprotocol/server";
+import type { CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { AttachmentReadAuthorization, MailAccess } from "@/mail/access.js";
 import type { AttachmentContent } from "@/mail/attachments/incoming.js";
@@ -14,6 +9,7 @@ import {
 } from "@/mail/attachments/requests.js";
 import { ListPageSchema, listPage } from "@/mail/reading/list-page.js";
 import { READ_ONLY_TOOL } from "@/mcp/protocol/annotations.js";
+import { requestClientCapabilities } from "@/mcp/protocol/client-capabilities.js";
 import type { ApprovalController } from "@/mcp/protocol/elicitation.js";
 import { jsonResponse } from "@/mcp/protocol/responses.js";
 import type { ToolRegistry } from "@/mcp/protocol/tool-registry.js";
@@ -49,24 +45,6 @@ type AttachmentMailAccess = Pick<
 
 type BinarySupport = "declared" | "unverified";
 type RequestCapabilities = ReturnType<typeof requestClientCapabilities>;
-
-/** Request capabilities take precedence over the stdio session handshake. */
-function requestClientCapabilities(server: ToolRegistry, ctx: ServerContext) {
-	const envelope = ctx.mcpReq.envelope;
-	if (!envelope || !(CLIENT_CAPABILITIES_META_KEY in envelope)) {
-		return server.server.getClientCapabilities();
-	}
-
-	const capabilities = envelope[CLIENT_CAPABILITIES_META_KEY];
-	if (!isSpecType.ClientCapabilities(capabilities)) {
-		throw new MailError(
-			"INVALID_INPUT",
-			`Invalid per-request MCP client capabilities. ${RETRY_GUIDANCE}`,
-			"safe",
-		);
-	}
-	return capabilities;
-}
 
 function requireBinarySupport(
 	capabilities: RequestCapabilities,
@@ -192,17 +170,18 @@ export function registerAttachmentTools(input: {
 		},
 		async (request, ctx) => {
 			const mail = await mailAccess();
-			const plan = await mail.prepareAttachmentRead(request);
+			const capabilities = requestClientCapabilities(server, ctx);
+			const plan = await mail.prepareAttachmentRead(request, () =>
+				requireFormElicitation(capabilities),
+			);
 			const approvalInput =
 				plan.kind === "authorized" ? plan.authorization.input : plan.input;
-			const capabilities = requestClientCapabilities(server, ctx);
 			requireBinarySupport(capabilities, approvalInput.attachment.mimeType);
 
 			if (plan.kind === "authorized") {
 				return readAttachment(request, plan.authorization, capabilities);
 			}
 
-			requireFormElicitation(capabilities);
 			const decision = await approval.requireAttachmentApproval(
 				plan.input,
 				ctx,

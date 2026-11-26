@@ -1,5 +1,10 @@
 import * as prompts from "@clack/prompts";
-import { type BridgeConfig, ConfigSchema } from "@/bridge/config.js";
+import {
+	type BridgeConfig,
+	BridgeConnectionModeSchema,
+	BridgeUsernameSchema,
+	ConfigSchema,
+} from "@/bridge/config.js";
 import { createImapService, type ImapService } from "@/bridge/imap/service.js";
 import { verifySmtpConnection } from "@/bridge/smtp/submission.js";
 import { connectionFailureMessage } from "@/cli/diagnostics/service.js";
@@ -8,43 +13,61 @@ import { answer, confirm, requireNonBlank, validatedText } from "./prompts.js";
 
 type ConnectionSettings = Pick<
 	BridgeConfig,
-	"host" | "imapPort" | "smtpPort" | "tlsRejectUnauthorized"
+	| "host"
+	| "imapPort"
+	| "smtpPort"
+	| "imapConnectionMode"
+	| "smtpConnectionMode"
+	| "tlsRejectUnauthorized"
 >;
 
 export async function configureConnection(
 	existing?: BridgeConfig,
 ): Promise<BridgeConfig> {
-	if (
-		existing &&
-		!(await confirm("Change the saved Bridge connection?", false))
-	)
-		return existing;
-
 	prompts.note(
 		"Open Proton Mail Bridge and select your account to copy its IMAP/SMTP username and password. Use the Bridge password, not your Proton account password. Bridge must remain running and signed in.",
 		"Bridge credentials",
 	);
-	const user = await validatedText(
-		"Bridge username",
+	const enteredUser = await validatedText(
+		"Bridge username (email address)",
 		existing?.user ?? "",
-		requireNonBlank("Enter the username shown in Bridge."),
+		(value) => {
+			const parsed = BridgeUsernameSchema.safeParse(value);
+			if (!parsed.success) throw new Error(parsed.error.issues[0]?.message);
+		},
 	);
-	const password = await answer(
+	const user = BridgeUsernameSchema.parse(enteredUser);
+	const password = await choosePassword(existing, user);
+	const settings = await chooseConnectionSettings({
+		host: existing?.host ?? "127.0.0.1",
+		imapPort: existing?.imapPort ?? 1143,
+		smtpPort: existing?.smtpPort ?? 1025,
+		imapConnectionMode: existing?.imapConnectionMode ?? "starttls",
+		smtpConnectionMode: existing?.smtpConnectionMode ?? "starttls",
+		tlsRejectUnauthorized: existing?.tlsRejectUnauthorized ?? false,
+	});
+	const ownAddresses = await chooseOwnAddresses(existing, user);
+
+	return ConfigSchema.parse({ user, password, ...settings, ownAddresses });
+}
+
+async function choosePassword(
+	existing: BridgeConfig | undefined,
+	user: string,
+) {
+	if (
+		existing?.user === user &&
+		!(await confirm("Replace the Bridge password?", false))
+	)
+		return existing.password;
+
+	return answer(
 		prompts.password({
 			message: "Bridge password",
 			validate: (value) =>
 				!value ? "Enter the password shown in Bridge." : undefined,
 		}),
 	);
-	const settings = await chooseConnectionSettings({
-		host: existing?.host ?? "127.0.0.1",
-		imapPort: existing?.imapPort ?? 1143,
-		smtpPort: existing?.smtpPort ?? 1025,
-		tlsRejectUnauthorized: existing?.tlsRejectUnauthorized ?? false,
-	});
-	const ownAddresses = await chooseOwnAddresses(existing, user);
-
-	return ConfigSchema.parse({ user, password, ...settings, ownAddresses });
 }
 
 async function chooseConnectionSettings(
@@ -64,11 +87,42 @@ async function chooseConnectionSettings(
 	const smtpPort = Number(
 		await validatedText("SMTP port", String(defaults.smtpPort), requirePort),
 	);
+	const imapConnectionMode = await chooseConnectionMode(
+		"IMAP",
+		defaults.imapConnectionMode,
+	);
+	const smtpConnectionMode = await chooseConnectionMode(
+		"SMTP",
+		defaults.smtpConnectionMode,
+	);
 	const tlsRejectUnauthorized = await confirm(
 		"Require a trusted TLS certificate? Required for remote hosts.",
 		defaults.tlsRejectUnauthorized,
 	);
-	return { host, imapPort, smtpPort, tlsRejectUnauthorized };
+	return {
+		host,
+		imapPort,
+		smtpPort,
+		imapConnectionMode,
+		smtpConnectionMode,
+		tlsRejectUnauthorized,
+	};
+}
+
+function chooseConnectionMode(
+	protocol: "IMAP" | "SMTP",
+	initialValue: ConnectionSettings["imapConnectionMode"],
+) {
+	return answer(
+		prompts.select({
+			message: `${protocol} connection mode in Proton Mail Bridge`,
+			options: BridgeConnectionModeSchema.options.map((value) => ({
+				value,
+				label: value === "tls" ? "SSL (TLS from the start)" : "STARTTLS",
+			})),
+			initialValue,
+		}),
+	);
 }
 
 function requirePort(value: string) {

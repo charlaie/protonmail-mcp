@@ -29,5 +29,8 @@ export function buildSearchQuery(input: SearchMessagesInput): SearchObject {
 		query.before = input.before;
 	}
 
+	if (input.unread !== undefined) query.seen = !input.unread;
+	if (input.starred !== undefined) query.flagged = input.starred;
+
 	return query;
 }

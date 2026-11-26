@@ -14,7 +14,7 @@ import { createMailAccess } from "@/mail/access.js";
 import { createDraftStore } from "@/operations/sqlite/drafts.js";
 import { createSendStore } from "@/operations/sqlite/sending.js";
 import { createToolAccess } from "@/policy/access.js";
-import { createReadPolicy } from "@/policy/schema.js";
+import { createReadPolicy, type ReadPolicy } from "@/policy/schema.js";
 import { saveReadPolicy } from "@/policy/store.js";
 import { ToolNameSchema } from "@/policy/tools.js";
 import { MailError } from "@/shared/mail-error.js";
@@ -22,7 +22,13 @@ import { SendEmailSchema } from "./requests.js";
 import { createSendService } from "./service.js";
 import { createSendWorkflow } from "./workflow.js";
 
-async function fixture(t: TestContext, revokeAfterClaim = false) {
+async function fixture(
+	t: TestContext,
+	options: {
+		outbound?: ReadPolicy["outbound"];
+		afterClaim?: (policy: ReadPolicy) => ReadPolicy;
+	} = {},
+) {
 	const directory = await mkdtemp(join(tmpdir(), "protonmail-send-workflow-"));
 	t.after(() => rm(directory, { recursive: true, force: true }));
 	const policyFile = join(directory, "policy.json");
@@ -30,6 +36,7 @@ async function fixture(t: TestContext, revokeAfterClaim = false) {
 		bridgeUser: testConfig.user,
 		allowedTools: ToolNameSchema.options,
 		allowedMailboxes: ["INBOX", "Drafts", "Sent"],
+		outbound: options.outbound,
 	});
 	await saveReadPolicy(policy, policyFile);
 	const client = new FakeImap();
@@ -52,8 +59,8 @@ async function fixture(t: TestContext, revokeAfterClaim = false) {
 			...store,
 			async claim(...args) {
 				const claimed = await store.claim(...args);
-				if (revokeAfterClaim)
-					await saveReadPolicy({ ...policy, allowedTools: [] }, policyFile);
+				if (claimed && options.afterClaim)
+					await saveReadPolicy(options.afterClaim(policy), policyFile);
 				return claimed;
 			},
 		},
@@ -71,6 +78,8 @@ async function fixture(t: TestContext, revokeAfterClaim = false) {
 		original,
 		draft,
 		sends,
+		savePolicy: (next: Partial<ReadPolicy>) =>
+			saveReadPolicy({ ...policy, ...next }, policyFile),
 		submissions: () => submissions,
 		workflow: createSendWorkflow({
 			config: testConfig,
@@ -136,7 +145,9 @@ test("the send workflow refuses a forward changed during approval before claimin
 });
 
 test("the send workflow reauthorizes after its durable claim and never retries a denied submission", async (t) => {
-	const f = await fixture(t, true);
+	const f = await fixture(t, {
+		afterClaim: (policy) => ({ ...policy, allowedTools: [] }),
+	});
 	const request = SendEmailSchema.parse({
 		operationId: randomUUID(),
 		to: "recipient@example.com",
@@ -216,4 +227,95 @@ test("accepted source-backed sends replay after their source disappears without 
 			assert.equal(f.submissions(), 1);
 		});
 	}
+});
+
+test("recipient restrictions apply to new mail, forwards, and drafts before approval", async (t) => {
+	const f = await fixture(t, {
+		outbound: {
+			allowedRecipientEmails: ["exact@other.example"],
+			allowedRecipientDomains: ["allowed.example"],
+			maxRecipients: 2,
+		},
+	});
+	const request = SendEmailSchema.parse({
+		operationId: randomUUID(),
+		to: "to@ALLOWED.example",
+		bcc: "blind@sub.allowed.example",
+		subject: "Reviewed",
+		text: "Body",
+	});
+	const approve = async () => {
+		throw new Error("A denied send must never ask for approval");
+	};
+	const denied = (error: unknown) =>
+		error instanceof MailError && error.code === "POLICY_DENIED";
+	await assert.rejects(f.workflow.email(request, approve), denied);
+	await assert.rejects(
+		f.workflow.forward(
+			{
+				...request,
+				source: { mailbox: "INBOX", uid: 1, uidValidity: "7" },
+			},
+			approve,
+		),
+		denied,
+	);
+	await assert.rejects(
+		f.workflow.draft(
+			{ operationId: request.operationId, uid: 1, uidValidity: "7" },
+			approve,
+		),
+		denied,
+	);
+	await assert.rejects(
+		f.workflow.email(
+			{ ...request, cc: ["exact@other.example"], bcc: request.to },
+			approve,
+		),
+		/at most 2 recipients/,
+	);
+	assert.equal(f.submissions(), 0);
+	const allowed = await f.workflow.email(
+		{ ...request, bcc: ["Exact@OTHER.example"] },
+		async () => ({ kind: "approved" }),
+	);
+	assert.ok(allowed.kind === "operation");
+	assert.equal(allowed.operation.outcome.status, "accepted");
+	assert.equal(f.submissions(), 1);
+});
+
+test("recipient restrictions take effect during approval and after the submission claim", async (t) => {
+	const outbound = {
+		allowedRecipientEmails: [],
+		allowedRecipientDomains: ["changed.example"],
+	};
+	const request = SendEmailSchema.parse({
+		operationId: randomUUID(),
+		to: "recipient@example.com",
+		subject: "Reviewed",
+		text: "Body",
+	});
+	const duringApproval = await fixture(t);
+	await assert.rejects(
+		duringApproval.workflow.email(request, async () => {
+			await duringApproval.savePolicy({ outbound });
+			return { kind: "approved" };
+		}),
+		/recipient|allowlist/i,
+	);
+	assert.equal(
+		(await duringApproval.sends.get(request.operationId)).outcome.status,
+		"prepared",
+	);
+	assert.equal(duringApproval.submissions(), 0);
+
+	const afterClaim = await fixture(t, {
+		afterClaim: (policy) => ({ ...policy, outbound }),
+	});
+	const denied = await afterClaim.workflow.email(request, async () => ({
+		kind: "approved",
+	}));
+	assert.ok(denied.kind === "operation");
+	assert.equal(denied.operation.outcome.status, "rejected");
+	assert.equal(afterClaim.submissions(), 0);
 });
