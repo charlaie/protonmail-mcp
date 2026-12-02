@@ -6,7 +6,7 @@ import {
 } from "@/mail/inbox/model.js";
 import { RetrySchema, ToolErrorSchema } from "@/shared/mail-error.js";
 
-export const InboxRecordOutputSchema = InboxOperationSchema.omit({
+const InboxRecordOutputSchema = InboxOperationSchema.omit({
 	requestHash: true,
 }).extend({ retry: RetrySchema });
 export const InboxOperationOutputSchema = z.union([

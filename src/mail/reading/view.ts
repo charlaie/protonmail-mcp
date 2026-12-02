@@ -13,7 +13,7 @@ import { MailError } from "@/shared/mail-error.js";
  * thread item, so lists and strings are capped. Internal composition keeps
  * complete MessageContent.
  */
-export const READ_VIEW_LIMITS = {
+const READ_VIEW_LIMITS = {
 	listEntries: 20,
 	references: 10,
 	subjectChars: 1_000,
@@ -44,7 +44,7 @@ export const TextPageFields = {
 	textLimit: TextLimitSchema,
 };
 export const ReadMessageSchema = GetMessageSchema.extend(TextPageFields);
-export type TextPageRequest = { textOffset: number; textLimit: number };
+type TextPageRequest = { textOffset: number; textLimit: number };
 
 export const TextPageSchema = z.object({
 	offset: z.number().int().nonnegative(),
@@ -80,12 +80,6 @@ function clip(value: string, maxChars: number) {
 	return `${value.slice(0, end)}…`;
 }
 
-function clipOptional(value: string | undefined) {
-	return value === undefined
-		? undefined
-		: clip(value, READ_VIEW_LIMITS.entryChars);
-}
-
 const LIST_FIELDS = [
 	"from",
 	"senderEmails",
@@ -110,9 +104,12 @@ export function boundedMessage<Message extends BoundableMessage>(
 	const omitted: OmittedEntries = {};
 	const changes: Partial<BoundableMessage> = {
 		subject: clip(message.subject, READ_VIEW_LIMITS.subjectChars),
-		messageId: clipOptional(message.messageId),
-		inReplyTo: clipOptional(message.inReplyTo),
 	};
+	for (const field of ["messageId", "inReplyTo"] as const) {
+		const value = message[field];
+		if (value !== undefined)
+			changes[field] = clip(value, READ_VIEW_LIMITS.entryChars);
+	}
 	for (const field of LIST_FIELDS) {
 		const values = message[field];
 		if (!values) continue;
@@ -130,9 +127,6 @@ export function boundedMessage<Message extends BoundableMessage>(
 		changes.references = references
 			.slice(-READ_VIEW_LIMITS.references)
 			.map((value) => clip(value, READ_VIEW_LIMITS.entryChars));
-	}
-	for (const field of ["messageId", "inReplyTo"] as const) {
-		if (changes[field] === undefined) delete changes[field];
 	}
 	return {
 		...message,

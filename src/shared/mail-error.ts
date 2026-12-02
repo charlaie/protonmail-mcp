@@ -10,7 +10,7 @@ export const RetrySchema = z.enum([
 	"never",
 ]);
 
-export const ErrorCodeSchema = z.enum([
+const ErrorCodeSchema = z.enum([
 	"POLICY_NOT_CONFIGURED",
 	"POLICY_DENIED",
 	"ACCOUNT_MISMATCH",

@@ -23,7 +23,7 @@ export const InboxWritePolicySchema = z.discriminatedUnion("mode", [
 ]);
 export type InboxWritePolicy = z.infer<typeof InboxWritePolicySchema>;
 
-export const InboxActionSchema = z.discriminatedUnion("action", [
+const InboxActionSchema = z.discriminatedUnion("action", [
 	z.object({
 		action: InboxActionNameSchema.extract([
 			"mark_read",
@@ -47,7 +47,7 @@ export const ManageMessageSchema = z.object({
 });
 export type ManageMessageInput = z.infer<typeof ManageMessageSchema>;
 
-export const InboxPlanSchema = z.discriminatedUnion("kind", [
+const InboxPlanSchema = z.discriminatedUnion("kind", [
 	z.object({
 		kind: z.literal("flag"),
 		flag: z.enum(["\\Seen", "\\Flagged"]),

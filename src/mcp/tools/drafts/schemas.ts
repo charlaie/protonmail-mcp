@@ -6,7 +6,7 @@ import { MediaMetadataSchema } from "@/mail/outgoing/media/model.js";
 import { TextPageSchema } from "@/mail/reading/view.js";
 import { RetrySchema, ToolErrorSchema } from "@/shared/mail-error.js";
 
-export const DraftRecordOutputSchema = DraftOperationSchema.omit({
+const DraftRecordOutputSchema = DraftOperationSchema.omit({
 	requestHash: true,
 }).extend({ retry: RetrySchema });
 export const DraftOperationOutputSchema = z.union([

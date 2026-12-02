@@ -33,7 +33,7 @@ function publicInboxRecord(record: InboxOperation) {
 	return { ...publicRecord, retry: isUncertain ? "reconcile" : "never" };
 }
 
-export function inboxOperationResponse(record: InboxOperation) {
+function inboxOperationResponse(record: InboxOperation) {
 	return {
 		...jsonResponse(publicInboxRecord(record)),
 		isError: record.outcome.status !== "completed",

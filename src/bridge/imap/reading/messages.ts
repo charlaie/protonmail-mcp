@@ -1,10 +1,12 @@
 import { htmlToText } from "html-to-text";
 import type { FetchMessageObject } from "imapflow";
-import { type ParsedMail, simpleParser } from "mailparser";
+import type { ParsedMail } from "mailparser";
 import {
 	messageSummary,
 	parsedAddressEmails,
 	parsedAddressText,
+	parsedMessageSummary,
+	parseMessageSource,
 	validDate,
 } from "@/bridge/imap/serializers.js";
 import type { ImapClient } from "@/bridge/imap/session.js";
@@ -38,7 +40,7 @@ export const SUMMARY_FIELDS = {
 	size: true,
 };
 
-export const FETCH_BATCH_SIZE = 200;
+const FETCH_BATCH_SIZE = 200;
 
 export function* uidBatches(uids: number[]) {
 	for (let offset = 0; offset < uids.length; offset += FETCH_BATCH_SIZE) {
@@ -163,17 +165,8 @@ export async function readMessage(
 			"Fetched message content exceeds the 10 MiB read limit. Read it in Proton Mail instead.",
 		);
 
-	const parsed = await simpleParser(fetched.source, {
-		skipHtmlToText: true,
-		skipTextToHtml: true,
-		skipImageLinks: true,
-	});
-	const parsedSummary = {
-		...messageSummary(fetched, uidValidity),
-		senderEmails: parsedAddressEmails(parsed.from).map((address) =>
-			address.toLowerCase(),
-		),
-	};
+	const parsed = await parseMessageSource(fetched.source);
+	const parsedSummary = parsedMessageSummary(fetched, uidValidity, parsed);
 	if (!accepts(input.mailbox, parsedSummary)) return { kind: "denied" };
 
 	const value = messageContent(parsedSummary, parsed, fetched);

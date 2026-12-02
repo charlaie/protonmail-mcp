@@ -27,7 +27,7 @@ export const BatchGetMessagesSchema = z.object({
 	),
 });
 const reference = { reference: GetMessageSchema };
-export const BatchReadItemSchema = z.discriminatedUnion("kind", [
+const BatchReadItemSchema = z.discriminatedUnion("kind", [
 	z.object({
 		...reference,
 		kind: z.literal("found"),

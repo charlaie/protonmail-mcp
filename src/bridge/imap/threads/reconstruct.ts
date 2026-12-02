@@ -33,7 +33,7 @@ type ThreadMessageContent =
 	| (ThreadMessage & { bodyStatus: "unavailable"; reason: string });
 
 const THREAD_BODY_LIMIT = 32_000;
-export const THREAD_DISCOVERY_LIMITS = {
+const THREAD_DISCOVERY_LIMITS = {
 	candidates: 1_000,
 	searches: 100,
 	idsPerSearch: 100,
@@ -404,8 +404,8 @@ export async function getThread(
 		opened.uidValidity.toString(),
 		[input.uid],
 	);
-	if (!anchor) return { kind: "not_found" } as const;
-	if (!accepts(input.mailbox, anchor)) return { kind: "denied" } as const;
+	if (!anchor) return { kind: "not_found" };
+	if (!accepts(input.mailbox, anchor)) return { kind: "denied" };
 
 	// Discover independently of the response limit before selecting recent members.
 	const thread = new ThreadAssembly();
@@ -434,5 +434,5 @@ export async function getThread(
 			discoveryComplete,
 			...contents,
 		},
-	} as const;
+	};
 }

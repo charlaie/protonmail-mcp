@@ -4,7 +4,7 @@ import type { MessageFilter } from "@/bridge/imap/reading/messages.js";
 import { messageSummary } from "@/bridge/imap/serializers.js";
 import type { ImapClient, ImapSession } from "@/bridge/imap/session.js";
 import type { GetMessageInput } from "@/mail/identity.js";
-import { OperationIdSchema } from "@/operations/identity.js";
+import { operationLookup } from "@/operations/identity.js";
 import {
 	createInboxStore,
 	type InboxStore,
@@ -21,7 +21,7 @@ import {
 import { inboxPlan, mailboxKind } from "./mailboxes.js";
 import type { InboxOperation, InboxPlan, ManageMessageInput } from "./model.js";
 
-export type InboxAuthorization = (
+type InboxAuthorization = (
 	destination: string | undefined,
 ) => Promise<MessageFilter>;
 
@@ -74,27 +74,11 @@ export function createInboxService(
 	run: ImapSession,
 	store: InboxStore = createInboxStore(config.user),
 ) {
-	async function get(operationId: string) {
-		const record = await store.get(OperationIdSchema.parse(operationId));
-		if (!record)
-			throw new MailError(
-				"NOT_FOUND",
-				"Inbox operation was not found for this account.",
-				"never",
-			);
-		return record;
-	}
-
-	async function existing(input: ManageMessageInput) {
-		const record = await store.get(input.operationId);
-		if (record && record.requestHash !== hashContent(input))
-			throw new MailError(
-				"OPERATION_CONFLICT",
-				"Inbox operation ID belongs to another request. Inspect its outcome.",
-				"never",
-			);
-		return record;
-	}
+	const { get, existing } = operationLookup((id) => store.get(id), {
+		notFound: "Inbox operation was not found for this account.",
+		conflict:
+			"Inbox operation ID belongs to another request. Inspect its outcome.",
+	});
 
 	async function capabilities() {
 		return run(async (client) => {
@@ -317,7 +301,7 @@ export function createInboxService(
 		error: unknown,
 	) {
 		if (phase === "unclaimed") {
-			const replay = await existing(input);
+			const replay = await existing(input.operationId, input);
 			if (replay) return replay;
 			throw error;
 		}
@@ -340,7 +324,7 @@ export function createInboxService(
 		input: ManageMessageInput,
 		authorize: InboxAuthorization,
 	) {
-		const previous = await existing(input);
+		const previous = await existing(input.operationId, input);
 		if (previous) return previous;
 
 		const attempt: Attempt = { phase: "unclaimed" };

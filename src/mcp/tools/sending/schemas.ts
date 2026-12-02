@@ -2,7 +2,7 @@ import { z } from "zod";
 import { SendOperationSchema } from "@/mail/sending/model.js";
 import { RetrySchema, ToolErrorSchema } from "@/shared/mail-error.js";
 
-export const SendRecordOutputSchema = SendOperationSchema.omit({
+const SendRecordOutputSchema = SendOperationSchema.omit({
 	requestHash: true,
 }).extend({ retry: RetrySchema });
 export const SendOutputSchema = z.union([

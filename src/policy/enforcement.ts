@@ -50,14 +50,15 @@ export function readPolicyStatus(
 	return policy.bridgeUser === bridgeUser ? "ok" : "account_mismatch";
 }
 
-function senderDomain(email: string) {
-	return email.includes("@") ? email.split("@").at(-1) : undefined;
-}
-
-function isAllowedSender(policy: ReadPolicy, email: string) {
-	if (policy.allowedSenderEmails.includes(email)) return true;
-	const domain = senderDomain(email);
-	return domain ? policy.allowedSenderDomains.includes(domain) : false;
+/** Matches a lowercase address exactly or by the exact domain after its last @. */
+function isListedAddress(
+	email: string,
+	emails: readonly string[],
+	domains: readonly string[],
+) {
+	if (emails.includes(email)) return true;
+	const at = email.lastIndexOf("@");
+	return at >= 0 && domains.includes(email.slice(at + 1));
 }
 
 export function canReadMessage(
@@ -72,7 +73,11 @@ export function canReadMessage(
 	if (!restrictsSenders) return true;
 
 	return input.message.senderEmails.some((email) =>
-		isAllowedSender(policy, email),
+		isListedAddress(
+			email,
+			policy.allowedSenderEmails,
+			policy.allowedSenderDomains,
+		),
 	);
 }
 
@@ -96,13 +101,14 @@ export function requireAllowedRecipients(
 
 	const { allowedRecipientEmails, allowedRecipientDomains } = outbound;
 	if (!allowedRecipientEmails.length && !allowedRecipientDomains.length) return;
-	const allowedEmails = new Set(allowedRecipientEmails);
-	const allowedDomains = new Set(allowedRecipientDomains);
-	const includesDenied = recipients.some((recipient) => {
-		const email = recipient.toLowerCase();
-		const domain = email.slice(email.lastIndexOf("@") + 1);
-		return !allowedEmails.has(email) && !allowedDomains.has(domain);
-	});
+	const includesDenied = recipients.some(
+		(recipient) =>
+			!isListedAddress(
+				recipient.toLowerCase(),
+				allowedRecipientEmails,
+				allowedRecipientDomains,
+			),
+	);
 	if (includesDenied)
 		throw new MailError(
 			"POLICY_DENIED",

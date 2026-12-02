@@ -17,7 +17,7 @@ export function isSafeAttachmentFilename(filename: string) {
 	);
 }
 
-export const AttachmentExtensionSchema = z
+const AttachmentExtensionSchema = z
 	.string()
 	.min(2)
 	.max(MAX_FILENAME_LENGTH - 1)

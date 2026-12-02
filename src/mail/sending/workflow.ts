@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import type { BridgeConfig } from "@/bridge/config.js";
 import type { MailAccess } from "@/mail/access.js";
+import { draftReference } from "@/mail/drafts/requests.js";
 import type { OutgoingMessage } from "@/mail/outgoing/message.js";
 import { resolveSender } from "@/mail/outgoing/senders.js";
 import type { ToolAccess } from "@/policy/access.js";
@@ -139,9 +140,7 @@ export function createSendWorkflow(input: {
 		mailbox: string,
 	): Promise<SendPlan> {
 		const identity = await mail.resolveDraftReference(
-			"draftId" in request
-				? { draftId: request.draftId }
-				: { mailbox, uid: request.uid, uidValidity: request.uidValidity },
+			draftReference(request, mailbox),
 			mailbox,
 		);
 		const snapshot = await mail.getDraftSnapshot(identity);

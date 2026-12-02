@@ -13,7 +13,7 @@ import { OperationIdSchema } from "@/operations/identity.js";
 import { hashContent } from "@/shared/content-hash.js";
 import type { SendEmailInput } from "./requests.js";
 
-export const SendSourceSchema = z.discriminatedUnion("kind", [
+const SendSourceSchema = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("email") }),
 	GetMessageSchema.extend({
 		kind: z.literal("forward"),
@@ -27,7 +27,7 @@ export const SendSourceSchema = z.discriminatedUnion("kind", [
 ]);
 export type SendSource = z.infer<typeof SendSourceSchema>;
 
-export const DraftCleanupSchema = z.discriminatedUnion("status", [
+const DraftCleanupSchema = z.discriminatedUnion("status", [
 	z.object({ status: z.literal("not_applicable") }),
 	z.object({ status: z.literal("pending") }),
 	z.object({ status: z.literal("deleted") }),
@@ -41,7 +41,7 @@ const AcceptedFields = {
 	rejected: z.array(z.string()),
 };
 
-export const SmtpOutcomeSchema = z.discriminatedUnion("status", [
+const SmtpOutcomeSchema = z.discriminatedUnion("status", [
 	z.object({ status: z.literal("accepted"), ...AcceptedFields }),
 	z.object({ status: z.literal("partially_accepted"), ...AcceptedFields }),
 	z.object({ status: z.literal("rejected"), reason: z.string() }),
@@ -49,7 +49,7 @@ export const SmtpOutcomeSchema = z.discriminatedUnion("status", [
 ]);
 export type SmtpOutcome = z.infer<typeof SmtpOutcomeSchema>;
 
-export const SendOutcomeSchema = z.union([
+const SendOutcomeSchema = z.union([
 	SmtpOutcomeSchema,
 	z.object({ status: z.literal("prepared") }),
 	z.object({ status: z.literal("submitting") }),

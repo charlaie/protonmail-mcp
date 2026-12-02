@@ -1,4 +1,4 @@
-import { type ParsedMail, simpleParser } from "mailparser";
+import type { ParsedMail } from "mailparser";
 import type { BridgeConfig } from "@/bridge/config.js";
 import {
 	checkUidValidity,
@@ -10,6 +10,8 @@ import {
 	messageSummary,
 	parsedAddressEmails,
 	parsedAddressText,
+	parsedMessageSummary,
+	parseMessageSource,
 } from "@/bridge/imap/serializers.js";
 import type { ImapClient } from "@/bridge/imap/session.js";
 import type { GetMessageInput } from "@/mail/identity.js";
@@ -123,19 +125,14 @@ export async function inspectDraft(
 ) {
 	const summary = await fetchDraftSummary(client, input, accepts);
 	const source = await fetchDraftSource(client, input.uid);
-	const original = await simpleParser(source, {
-		skipHtmlToText: true,
-		skipTextToHtml: true,
-		skipImageLinks: true,
-	});
+	const original = await parseMessageSource(source);
 	const media = draftMedia(original);
 
-	const parsedSummary = {
-		...messageSummary(summary, input.uidValidity),
-		senderEmails: parsedAddressEmails(original.from).map((address) =>
-			address.toLowerCase(),
-		),
-	};
+	const parsedSummary = parsedMessageSummary(
+		summary,
+		input.uidValidity,
+		original,
+	);
 	if (!accepts(input.mailbox, parsedSummary))
 		throw new MailError(
 			"POLICY_DENIED",

@@ -55,7 +55,7 @@ type InspectedMessage = {
 	message: MessageSummary;
 };
 
-export type AttachmentListing = GetMessageInput & {
+type AttachmentListing = GetMessageInput & {
 	untrusted: true;
 	attachments: (Attachment & {
 		filenameTruncated: boolean;

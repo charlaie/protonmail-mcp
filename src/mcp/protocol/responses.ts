@@ -2,7 +2,7 @@ import { listPage } from "@/mail/reading/list-page.js";
 import { toolError } from "@/shared/mail-error.js";
 
 /** Return a text response. */
-export function textResponse(text: string) {
+function textResponse(text: string) {
 	return {
 		content: [
 			{

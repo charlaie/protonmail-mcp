@@ -3,7 +3,12 @@ import type {
 	ListResponse,
 	MessageAddressObject,
 } from "imapflow";
-import type { AddressObject, EmailAddress } from "mailparser";
+import {
+	type AddressObject,
+	type EmailAddress,
+	type ParsedMail,
+	simpleParser,
+} from "mailparser";
 import type { MessageSummary } from "@/mail/message.js";
 
 type ParsedAddresses = AddressObject | AddressObject[] | undefined;
@@ -80,6 +85,29 @@ export function messageSummary(
 		date: date?.toISOString(),
 		flags: [...(message.flags ?? [])],
 		size: message.size,
+	};
+}
+
+/** Parses fetched or composed MIME without deriving bodies or following links. */
+export function parseMessageSource(source: Buffer) {
+	return simpleParser(source, {
+		skipHtmlToText: true,
+		skipTextToHtml: true,
+		skipImageLinks: true,
+	});
+}
+
+/** Summary whose senders come from the parsed From header, not the IMAP envelope. */
+export function parsedMessageSummary(
+	message: FetchMessageObject,
+	uidValidity: string,
+	parsed: ParsedMail,
+): MessageSummary {
+	return {
+		...messageSummary(message, uidValidity),
+		senderEmails: parsedAddressEmails(parsed.from).map((address) =>
+			address.toLowerCase(),
+		),
 	};
 }
 

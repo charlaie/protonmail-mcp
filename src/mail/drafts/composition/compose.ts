@@ -1,7 +1,10 @@
-import { type ParsedMail, simpleParser } from "mailparser";
+import type { ParsedMail } from "mailparser";
 import nodemailer from "nodemailer";
 import type { BridgeConfig } from "@/bridge/config.js";
-import { parsedAddressText } from "@/bridge/imap/serializers.js";
+import {
+	parsedAddressText,
+	parseMessageSource,
+} from "@/bridge/imap/serializers.js";
 import type {
 	CreateDraftInput,
 	EditDraftInput,
@@ -96,11 +99,7 @@ export async function composeDraft(
 		if (!Buffer.isBuffer(info.message))
 			throw new Error("Unable to compose draft message as a buffer.");
 
-		const parsed = await simpleParser(info.message, {
-			skipHtmlToText: true,
-			skipTextToHtml: true,
-			skipImageLinks: true,
-		});
+		const parsed = await parseMessageSource(info.message);
 		verifyComposedMedia(parsed, media);
 		return {
 			content: info.message,

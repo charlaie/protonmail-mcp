@@ -1,10 +1,6 @@
 import type { ParsedMail } from "mailparser";
 
-export const STANDARD_THREAD_HEADERS = [
-	"Message-ID",
-	"References",
-	"In-Reply-To",
-];
+const STANDARD_THREAD_HEADERS = ["Message-ID", "References", "In-Reply-To"];
 
 export const THREAD_HEADERS = [
 	...STANDARD_THREAD_HEADERS,

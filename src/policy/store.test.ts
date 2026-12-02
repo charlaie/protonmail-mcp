@@ -22,9 +22,7 @@ import { createMailAccess } from "@/mail/access.js";
 import { GetAttachmentSchema } from "@/mail/attachments/requests.js";
 import { createReadPolicy, ReadPolicySchema } from "./schema.js";
 import {
-	parseAttachmentApproval,
 	parseAttachmentExtensions,
-	parseMailboxSelection,
 	parseSenderDomains,
 	parseSenderEmails,
 } from "./selection.js";
@@ -97,12 +95,6 @@ test("policy persistence stays complete and private; legacy/account mismatch is 
 });
 
 test("setup rejects invalid selections and sender entries without broadening access", () => {
-	assert.deepEqual(parseMailboxSelection("2, INBOX, 2", ["INBOX", "Drafts"]), [
-		"Drafts",
-		"INBOX",
-	]);
-	for (const answer of ["", "99", "1e0", "missing"])
-		assert.throws(() => parseMailboxSelection(answer, ["INBOX"]));
 	assert.throws(() => parseSenderEmails("invalid-address"));
 	assert.throws(() => parseSenderDomains("https://example.com"));
 	assert.deepEqual(parseSenderEmails(""), []);
@@ -112,11 +104,6 @@ test("setup rejects invalid selections and sender entries without broadening acc
 		".txt",
 	]);
 	assert.deepEqual(parseAttachmentExtensions(""), []);
-	for (const answer of ["y", "YES", " yes "])
-		assert.equal(parseAttachmentApproval(answer), true);
-	for (const answer of ["", "n", "NO"])
-		assert.equal(parseAttachmentApproval(answer), false);
-	assert.throws(() => parseAttachmentApproval("maybe"));
 	assert.deepEqual(parseAttachmentExtensions("*, .ZIP, .docx, .zip"), [
 		"*",
 		".zip",

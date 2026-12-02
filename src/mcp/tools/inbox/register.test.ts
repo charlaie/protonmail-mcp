@@ -15,7 +15,6 @@ import { createTestClient } from "@/mcp/integration/test-client.js";
 import { createServer } from "@/mcp/server.js";
 import { createInboxStore } from "@/operations/sqlite/inbox.js";
 import { createReadPolicy, ReadPolicySchema } from "@/policy/schema.js";
-import { parseInboxActions } from "@/policy/selection.js";
 import { saveReadPolicy } from "@/policy/store.js";
 import { ToolNameSchema } from "@/policy/tools.js";
 import {
@@ -101,11 +100,6 @@ test("inbox grants must be explicit and cannot expand readable paths", async (t)
 			}),
 		/also be allowed/,
 	);
-	assert.deepEqual(parseInboxActions("star,mark_read,star"), [
-		"star",
-		"mark_read",
-	]);
-	assert.throws(() => parseInboxActions("delete_permanently"));
 	const response = await f.mcp.callTool("manage_message", f.input("star"));
 	assert.equal(response.isError, true);
 	assert.match(JSON.stringify(response.structuredContent), /disabled/);

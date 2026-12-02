@@ -10,7 +10,7 @@ export function withinMessageReadLimit(size: number | undefined) {
 	);
 }
 
-export const OmittedEntriesSchema = z
+const OmittedEntriesSchema = z
 	.object({
 		from: z.number().int().positive(),
 		senderEmails: z.number().int().positive(),
@@ -37,7 +37,7 @@ export const MessageSummarySchema = z.object({
 	size: z.number().optional(),
 	omitted: OmittedEntriesSchema.optional(),
 });
-export const MessageBodySchema = MessageSummarySchema.extend({
+const MessageBodySchema = MessageSummarySchema.extend({
 	messageId: z.string().optional(),
 	headers: z.object({
 		from: z.string().optional(),

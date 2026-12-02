@@ -67,9 +67,7 @@ export function launchSpecification({
 
 export type LaunchSpecification = ReturnType<typeof launchSpecification>;
 
-export type ClientInstallation = Awaited<
-	ReturnType<typeof prepareClientInstallation>
->;
+type ClientInstallation = Awaited<ReturnType<typeof prepareClientInstallation>>;
 
 function serversKey(client: JsonClientName) {
 	return client === "vscode" ? "servers" : "mcpServers";

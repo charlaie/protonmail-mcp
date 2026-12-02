@@ -2,7 +2,7 @@ import type { BridgeConfig } from "@/bridge/config.js";
 import { submitEmail } from "@/bridge/smtp/submission.js";
 import { mediaManifest } from "@/mail/outgoing/media/model.js";
 import type { OutgoingMessage } from "@/mail/outgoing/message.js";
-import { OperationIdSchema } from "@/operations/identity.js";
+import { operationLookup } from "@/operations/identity.js";
 import {
 	createSendStore,
 	type SendStore,
@@ -66,27 +66,11 @@ export function createSendService(
 		dependencies.submit ??
 		((message, messageId) => submitEmail(config, message, messageId));
 
-	async function get(operationId: string) {
-		const record = await store.get(OperationIdSchema.parse(operationId));
-		if (!record)
-			throw new MailError(
-				"NOT_FOUND",
-				"Send operation was not found for this account.",
-				"never",
-			);
-		return record;
-	}
-
-	async function existing(operationId: string, request: object) {
-		const record = await store.get(operationId);
-		if (record && record.requestHash !== hashContent(request))
-			throw new MailError(
-				"OPERATION_CONFLICT",
-				"This operation ID belongs to another request. Retrieve its outcome before considering a new send.",
-				"never",
-			);
-		return record;
-	}
+	const { get, existing } = operationLookup((id) => store.get(id), {
+		notFound: "Send operation was not found for this account.",
+		conflict:
+			"This operation ID belongs to another request. Retrieve its outcome before considering a new send.",
+	});
 
 	async function cleanDraft(
 		record: SendOperation,

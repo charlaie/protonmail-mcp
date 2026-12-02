@@ -105,6 +105,7 @@ export async function createMailAccess(
 ) {
 	const policy = await requireReadPolicy(bridgeUser, policyFile);
 	const accepts = readFilter(policy);
+	const policyFingerprint = hashContent(policy);
 	const allowedExtensions = policy.allowedAttachmentExtensions;
 
 	function requireMailbox(mailbox: string) {
@@ -261,7 +262,7 @@ export async function createMailAccess(
 	async function deleteDraftSnapshot(
 		input: GetMessageInput,
 		fingerprint: string,
-		tool: "send_draft" | "retry_send_cleanup" = "send_draft",
+		tool: "send_draft" | "retry_send_cleanup",
 	) {
 		requireMailbox(input.mailbox);
 		return imap.drafts.deleteSnapshot(
@@ -285,12 +286,7 @@ export async function createMailAccess(
 		presentation?: SearchPresentation,
 	) {
 		requireMailbox(input.mailbox);
-		return imap.searchMessages(
-			input,
-			accepts,
-			hashContent(policy),
-			presentation,
-		);
+		return imap.searchMessages(input, accepts, policyFingerprint, presentation);
 	}
 
 	async function getMessage(
@@ -334,7 +330,7 @@ export async function createMailAccess(
 		);
 		const approvalInput = {
 			bridgeUser,
-			policyFingerprint: hashContent(policy),
+			policyFingerprint,
 			attachment,
 		} satisfies AttachmentApprovalInput;
 		if (policy.requireAttachmentApproval)
@@ -355,7 +351,7 @@ export async function createMailAccess(
 		const staleApproval =
 			approved !== undefined &&
 			(approved.bridgeUser !== bridgeUser ||
-				approved.policyFingerprint !== hashContent(policy));
+				approved.policyFingerprint !== policyFingerprint);
 		if (missingHumanApproval || staleApproval)
 			throw new MailError(
 				"APPROVAL_DENIED",

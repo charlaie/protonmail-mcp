@@ -41,7 +41,7 @@ function publicDraftRecord(record: DraftOperation) {
 	return { ...publicRecord, retry: isFinal ? "never" : "reconcile" };
 }
 
-export function draftOperationResponse(record: DraftOperation) {
+function draftOperationResponse(record: DraftOperation) {
 	return {
 		...jsonResponse(publicDraftRecord(record)),
 		isError: record.outcome.status !== "completed",

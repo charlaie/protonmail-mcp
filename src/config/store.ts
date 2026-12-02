@@ -10,7 +10,7 @@ const StorageSchema = z.strictObject({
 	operationsDirectory: z.string().trim().min(1),
 });
 
-export const ServerConfigSchema = z.strictObject({
+const ServerConfigSchema = z.strictObject({
 	version: z.literal(1),
 	bridge: ConfigSchema,
 	storage: StorageSchema.optional(),

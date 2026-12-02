@@ -13,6 +13,7 @@ import {
 	TextSchema,
 } from "@/mail/outgoing/content.js";
 import {
+	MEDIA_LIMIT_MESSAGE,
 	MediaInputFields,
 	withinMediaLimits,
 } from "@/mail/outgoing/media/model.js";
@@ -32,7 +33,7 @@ const DraftContentSchema = z
 			"Plain-text draft body. Optional attachments and inlineImages are separate fields. Arbitrary HTML authoring is unsupported.",
 		),
 	})
-	.refine(withinMediaLimits, "Combined media exceeds 6 MiB or 20 parts.");
+	.refine(withinMediaLimits, MEDIA_LIMIT_MESSAGE);
 
 export const CreateDraftSchema = DraftContentSchema.safeExtend({
 	operationId: OperationIdSchema,
@@ -64,15 +65,17 @@ export const DraftIdSchema = z
 
 type DraftPatch = z.output<typeof DraftPatchSchema>;
 export type GetDraftInput = { draftId: string } | GetMessageInput;
-export type EditDraftRequest =
-	| (DraftPatch & { draftId: string })
-	| (DraftPatch & { uid: number; uidValidity: string });
+/** The draft an edit or send acts on: its logical ID or its UID in Drafts. */
+export type DraftTarget =
+	| { draftId: string }
+	| { uid: number; uidValidity: string };
+export type EditDraftRequest = DraftPatch & DraftTarget;
 
 /**
  * Some hosts rewrite top-level input unions into free text, so each draft
  * request is one object that accepts exactly one locator form.
  */
-export function requireOneDraftLocator(physicalFields: readonly string[]) {
+function requireOneDraftLocator(physicalFields: readonly string[]) {
 	const physical = physicalFields.join(", ");
 	return (value: Record<string, unknown>, context: z.RefinementCtx) => {
 		const given = physicalFields.filter((field) => value[field] !== undefined);
@@ -91,24 +94,50 @@ export function requireOneDraftLocator(physicalFields: readonly string[]) {
 const locatorDescription = (fields: string) =>
 	`Use with ${fields} when draftId is omitted.`;
 
-export const EditDraftRequestSchema = DraftPatchSchema.extend({
+export const DraftTargetFields = {
 	draftId: DraftIdSchema.optional(),
 	uidValidity: UidValiditySchema.optional().describe(locatorDescription("uid")),
 	uid: UidSchema.optional().describe(locatorDescription("uidValidity")),
-})
+};
+
+export const requireDraftTarget = requireOneDraftLocator([
+	"uid",
+	"uidValidity",
+]);
+
+type DraftTargetInput = z.output<z.ZodObject<typeof DraftTargetFields>>;
+
+/** Keeps the one target form that requireDraftTarget accepted. */
+export function withDraftTarget<Request extends DraftTargetInput>({
+	draftId,
+	uid,
+	uidValidity,
+	...request
+}: Request): Omit<Request, keyof DraftTargetInput> & DraftTarget {
+	return draftId === undefined
+		? {
+				...request,
+				uid: UidSchema.parse(uid),
+				uidValidity: UidValiditySchema.parse(uidValidity),
+			}
+		: { ...request, draftId };
+}
+
+/** Names the targeted draft once the Drafts mailbox is known. */
+export function draftReference(
+	target: DraftTarget,
+	mailbox: string,
+): GetDraftInput {
+	return "draftId" in target
+		? { draftId: target.draftId }
+		: { mailbox, uid: target.uid, uidValidity: target.uidValidity };
+}
+
+export const EditDraftRequestSchema = DraftPatchSchema.extend(DraftTargetFields)
 	.strict()
-	.refine(withinMediaLimits, "Combined media exceeds 6 MiB or 20 parts.")
-	.superRefine(requireOneDraftLocator(["uid", "uidValidity"]))
-	.transform(
-		({ draftId, uid, uidValidity, ...patch }): EditDraftRequest =>
-			draftId === undefined
-				? {
-						...patch,
-						uid: UidSchema.parse(uid),
-						uidValidity: UidValiditySchema.parse(uidValidity),
-					}
-				: { ...patch, draftId },
-	);
+	.refine(withinMediaLimits, MEDIA_LIMIT_MESSAGE)
+	.superRefine(requireDraftTarget)
+	.transform((request): EditDraftRequest => withDraftTarget(request));
 
 export const DraftLocatorSchema = z
 	.strictObject({
@@ -139,7 +168,7 @@ export const CreateReplyDraftSchema = GetMessageSchema.extend({
 	text: TextSchema.default("").describe(
 		"Plain-text reply body. May be empty for an unfinished reply draft.",
 	),
-}).refine(withinMediaLimits, "Combined media exceeds 6 MiB or 20 parts.");
+}).refine(withinMediaLimits, MEDIA_LIMIT_MESSAGE);
 
 export type CreateDraftInput = z.infer<typeof CreateDraftSchema>;
 export type EditDraftInput = DraftPatch & { uid: number; uidValidity: string };

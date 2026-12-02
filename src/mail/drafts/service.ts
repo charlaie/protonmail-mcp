@@ -18,7 +18,7 @@ import {
 } from "@/mail/drafts/composition/compose.js";
 import type { GetMessageInput } from "@/mail/identity.js";
 import { mediaManifest } from "@/mail/outgoing/media/model.js";
-import { OperationIdSchema } from "@/operations/identity.js";
+import { operationLookup } from "@/operations/identity.js";
 import {
 	createDraftStore,
 	type DraftStore,
@@ -27,7 +27,11 @@ import { hashContent } from "@/shared/content-hash.js";
 import { safeErrorMessage } from "@/shared/errors.js";
 import { MailError } from "@/shared/mail-error.js";
 import type { DraftOperation } from "./model.js";
-import type { EditDraftRequest, GetDraftInput } from "./requests.js";
+import {
+	draftReference,
+	type EditDraftRequest,
+	type GetDraftInput,
+} from "./requests.js";
 import {
 	draftContentHash,
 	type InspectedDraft,
@@ -275,38 +279,22 @@ export function createDraftService(
 	run: ImapSession,
 	store: DraftStore = createDraftStore(config.user),
 ) {
-	async function existing(operationId: string, request: object) {
-		const record = await store.get(OperationIdSchema.parse(operationId));
-		if (record && record.requestHash !== hashContent(request))
-			throw new MailError(
-				"OPERATION_CONFLICT",
-				"Draft operation ID belongs to another request. Inspect its saved outcome.",
-				"never",
-			);
-		return record;
-	}
-
-	async function get(operationId: string) {
-		const record = await store.get(OperationIdSchema.parse(operationId));
-		if (!record)
-			throw new MailError(
-				"NOT_FOUND",
-				"Draft operation was not found for this account.",
-				"never",
-			);
-		return record;
-	}
+	const { get, existing } = operationLookup((id) => store.get(id), {
+		notFound: "Draft operation was not found for this account.",
+		conflict:
+			"Draft operation ID belongs to another request. Inspect its saved outcome.",
+	});
 
 	async function cleanup(
 		record: DraftOperation,
 		accepts: MessageFilter,
 		authorize: MailWriteAuthorization,
 	) {
+		// Only an edit whose replacement is saved still has an original to delete.
 		if (
 			record.source.kind !== "edit" ||
-			record.outcome.status === "appending" ||
-			record.outcome.status === "rejected" ||
-			record.outcome.status === "completed"
+			(record.outcome.status !== "saved" &&
+				record.outcome.status !== "cleanup_failed")
 		)
 			return record;
 
@@ -455,9 +443,7 @@ export function createDraftService(
 		if (previous) return previous;
 
 		const identity = await resolveReference(
-			"draftId" in request
-				? { draftId: request.draftId }
-				: { mailbox, uid: request.uid, uidValidity: request.uidValidity },
+			draftReference(request, mailbox),
 			mailbox,
 		);
 		return write(

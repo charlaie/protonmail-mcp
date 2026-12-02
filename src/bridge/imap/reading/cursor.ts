@@ -17,9 +17,9 @@ const CursorStateSchema = z.strictObject({
 	expiresAt: z.number().int().nonnegative(),
 });
 export type SearchPosition = z.infer<typeof PositionSchema>;
-export type SearchCursorState = z.infer<typeof CursorStateSchema>;
+type SearchCursorState = z.infer<typeof CursorStateSchema>;
 
-export function invalidSearchCursor(): never {
+function invalidSearchCursor(): never {
 	throw new MailError(
 		"INVALID_INPUT",
 		"Search cursor is invalid, expired, or belongs to another request, policy, account or server session. Omit cursor to restart the search.",

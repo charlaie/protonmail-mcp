@@ -6,7 +6,7 @@ import { isPolicyIndependentTool, type ToolName } from "./tools.js";
 
 type PolicyStatus = ReturnType<typeof readPolicyStatus>;
 
-export function canUseTool(
+function canUseTool(
 	policy: ReadPolicy | null,
 	account: string,
 	name: ToolName,

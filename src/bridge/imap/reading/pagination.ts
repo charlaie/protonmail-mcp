@@ -39,7 +39,7 @@ export const SearchPageSchema = z.discriminatedUnion("projection", [
 		messages: z.array(GetMessageSchema),
 	}),
 ]);
-export type SearchPage = z.infer<typeof SearchPageSchema>;
+type SearchPage = z.infer<typeof SearchPageSchema>;
 export type SearchPresentation = "mcp" | "diagnostic";
 
 function position(message: FetchMessageObject): SearchPosition {
@@ -47,6 +47,23 @@ function position(message: FetchMessageObject): SearchPosition {
 }
 function compare(left: SearchPosition, right: SearchPosition) {
 	return right.time - left.time || right.uid - left.uid;
+}
+
+/** Fetches summaries in bounded batches, retaining only the `count` newest matches. */
+async function newestMatches(
+	client: ImapClient,
+	uids: number[],
+	count: number,
+	matches: (message: FetchMessageObject) => boolean,
+) {
+	let newest: FetchMessageObject[] = [];
+	for (const batch of uidBatches(uids)) {
+		const fetched = await client.fetchAll(batch, SUMMARY_FIELDS, { uid: true });
+		newest = [...newest, ...fetched.filter(matches)]
+			.sort((left, right) => compare(position(left), position(right)))
+			.slice(0, count);
+	}
+	return newest;
 }
 
 /** Re-scan current matches, retaining only one page plus lookahead in received order. */
@@ -85,20 +102,15 @@ export async function searchMessagePage(input: {
 		throw new Error(
 			"Proton Bridge could not complete the message search. Try again.",
 		);
-	let newest: FetchMessageObject[] = [];
-	for (const batch of uidBatches(uids.filter((uid) => uid <= ceiling))) {
-		const fetched = await client.fetchAll(batch, SUMMARY_FIELDS, { uid: true });
-		const accepted = fetched.filter(
-			(message) =>
-				message.uid <= ceiling &&
-				(cursor === undefined ||
-					compare(position(message), cursor.after) > 0) &&
-				accepts(request.mailbox, messageSummary(message, uidValidity)),
-		);
-		newest = [...newest, ...accepted]
-			.sort((left, right) => compare(position(left), position(right)))
-			.slice(0, request.limit + 1);
-	}
+	const newest = await newestMatches(
+		client,
+		uids.filter((uid) => uid <= ceiling),
+		request.limit + 1,
+		(message) =>
+			message.uid <= ceiling &&
+			(cursor === undefined || compare(position(message), cursor.after) > 0) &&
+			accepts(request.mailbox, messageSummary(message, uidValidity)),
+	);
 	const page = newest.slice(0, request.limit);
 	function nextCursor(count: number) {
 		const last = page[count - 1];

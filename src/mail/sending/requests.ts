@@ -1,13 +1,11 @@
 import { z } from "zod";
 import {
-	DraftIdSchema,
-	requireOneDraftLocator,
+	type DraftTarget,
+	DraftTargetFields,
+	requireDraftTarget,
+	withDraftTarget,
 } from "@/mail/drafts/requests.js";
-import {
-	GetMessageSchema,
-	UidSchema,
-	UidValiditySchema,
-} from "@/mail/identity.js";
+import { GetMessageSchema } from "@/mail/identity.js";
 import {
 	EmailAddressSchema,
 	EmailListSchema,
@@ -15,6 +13,7 @@ import {
 	TextSchema,
 } from "@/mail/outgoing/content.js";
 import {
+	MEDIA_LIMIT_MESSAGE,
 	MediaInputFields,
 	withinMediaLimits,
 } from "@/mail/outgoing/media/model.js";
@@ -35,7 +34,7 @@ export const SendEmailSchema = z
 			"Plain-text email body. Optional attachments and inlineImages are separate fields. Images use generated HTML with a text alternative.",
 		),
 	})
-	.refine(withinMediaLimits, "Combined media exceeds 6 MiB or 20 parts.");
+	.refine(withinMediaLimits, MEDIA_LIMIT_MESSAGE);
 
 export const ForwardEmailSchema = z
 	.object({
@@ -50,32 +49,13 @@ export const ForwardEmailSchema = z
 			"Optional subject. Defaults to Fwd: plus the original subject.",
 		),
 	})
-	.refine(withinMediaLimits, "Combined media exceeds 6 MiB or 20 parts.");
+	.refine(withinMediaLimits, MEDIA_LIMIT_MESSAGE);
+
+type SendDraftRequest = { operationId: string } & DraftTarget;
 
 export const SendDraftRequestSchema = z
-	.strictObject({
-		operationId: OperationIdSchema,
-		draftId: DraftIdSchema.optional(),
-		uidValidity: UidValiditySchema.optional().describe(
-			"Use with uid when draftId is omitted.",
-		),
-		uid: UidSchema.optional().describe(
-			"Use with uidValidity when draftId is omitted.",
-		),
-	})
-	.superRefine(requireOneDraftLocator(["uid", "uidValidity"]))
-	.transform(
-		({ operationId, draftId, uid, uidValidity }): SendDraftRequest =>
-			draftId === undefined
-				? {
-						operationId,
-						uid: UidSchema.parse(uid),
-						uidValidity: UidValiditySchema.parse(uidValidity),
-					}
-				: { operationId, draftId },
-	);
-export type SendDraftRequest =
-	| { operationId: string; draftId: string }
-	| { operationId: string; uid: number; uidValidity: string };
+	.strictObject({ operationId: OperationIdSchema, ...DraftTargetFields })
+	.superRefine(requireDraftTarget)
+	.transform((request): SendDraftRequest => withDraftTarget(request));
 
 export type SendEmailInput = z.infer<typeof SendEmailSchema>;

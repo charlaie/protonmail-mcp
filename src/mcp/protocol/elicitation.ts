@@ -258,18 +258,13 @@ export function createApprovalController(): ApprovalController {
 		if (response.kind === "missing") {
 			return requestApproval(request, prompt, ctx);
 		}
-		if (response.kind !== "elicit" || response.action !== "accept") {
-			return deniedDecision(prompt);
-		}
-		if (
-			!prompt.isAccepted(ctx) ||
-			!wasPending ||
-			!stateMatchesRequest(state, request)
-		) {
-			return deniedDecision(prompt);
-		}
-
-		return { kind: "approved" };
+		const approved =
+			response.kind === "elicit" &&
+			response.action === "accept" &&
+			prompt.isAccepted(ctx) &&
+			wasPending &&
+			stateMatchesRequest(state, request);
+		return approved ? { kind: "approved" } : deniedDecision(prompt);
 	}
 
 	return {

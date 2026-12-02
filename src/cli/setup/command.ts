@@ -26,7 +26,7 @@ import {
 	validatedText,
 } from "./prompts.js";
 
-export type SetupSection = "all" | "credentials" | "permissions" | "client";
+type SetupSection = "all" | "credentials" | "permissions" | "client";
 type Storage = ServerConfig["storage"];
 type ConfiguredPolicy = Awaited<ReturnType<typeof configurePermissions>>;
 

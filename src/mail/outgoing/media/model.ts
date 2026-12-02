@@ -8,7 +8,8 @@ import { validInlineImage } from "./images.js";
 
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_MEDIA_BYTES = 6 * 1024 * 1024;
-export const MAX_MEDIA_PARTS = 20;
+const MAX_MEDIA_PARTS = 20;
+export const MEDIA_LIMIT_MESSAGE = "Combined media exceeds 6 MiB or 20 parts.";
 
 function isCanonicalBase64WithinFileLimit(value: string) {
 	const bytes = Buffer.from(value, "base64");
@@ -81,7 +82,7 @@ export const MediaInputFields = {
 export type AttachmentPayload = z.infer<typeof AttachmentPayloadSchema>;
 export type InlineImagePayload = z.infer<typeof InlineImagePayloadSchema>;
 
-export type MediaInput = {
+type MediaInput = {
 	attachments?: AttachmentPayload[];
 	inlineImages?: InlineImagePayload[];
 };
@@ -105,7 +106,7 @@ const ContentIdSchema = z
 	.string()
 	.regex(/^inline-[a-f0-9]{64}-\d+@protonmail-mcp\.local$/);
 
-export const OutgoingPartSchema = z.discriminatedUnion("kind", [
+const OutgoingPartSchema = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("attachment"), file: AttachmentPayloadSchema }),
 	z.object({
 		kind: z.literal("inline"),

@@ -6,7 +6,7 @@ const RecordRowSchema = z.object({ record: z.string() });
 const IdRowSchema = z.object({ id: z.string() });
 const CountRowSchema = z.object({ count: z.number().int().nonnegative() });
 
-export function parseRecord<T>(schema: z.ZodType<T>, row: unknown): T {
+function parseRecord<T>(schema: z.ZodType<T>, row: unknown): T {
 	return schema.parse(JSON.parse(RecordRowSchema.parse(row).record));
 }
 
