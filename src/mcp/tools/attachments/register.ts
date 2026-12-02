@@ -9,7 +9,10 @@ import {
 } from "@/mail/attachments/requests.js";
 import { ListPageSchema, listPage } from "@/mail/reading/list-page.js";
 import { READ_ONLY_TOOL } from "@/mcp/protocol/annotations.js";
-import { requestClientCapabilities } from "@/mcp/protocol/client-capabilities.js";
+import {
+	requestClientCapabilities,
+	supportsFormElicitation,
+} from "@/mcp/protocol/client-capabilities.js";
 import type { ApprovalController } from "@/mcp/protocol/elicitation.js";
 import { jsonResponse } from "@/mcp/protocol/responses.js";
 import type { ToolRegistry } from "@/mcp/protocol/tool-registry.js";
@@ -28,8 +31,6 @@ const BinaryOutputSchema = z
 		mimeTypes: z.array(z.string().min(1).max(200)).max(100),
 	})
 	.strict();
-
-const FormElicitationSchema = z.object({ form: z.object({}) });
 
 const RETRY_GUIDANCE =
 	"Use a client that can save or process MCP embedded binary resources, or download the original attachment in Proton Mail.";
@@ -72,8 +73,7 @@ function requireBinarySupport(
 }
 
 function requireFormElicitation(capabilities: RequestCapabilities) {
-	if (FormElicitationSchema.safeParse(capabilities?.elicitation).success)
-		return;
+	if (supportsFormElicitation(capabilities)) return;
 
 	throw new MailError(
 		"APPROVAL_DENIED",

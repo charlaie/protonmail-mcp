@@ -19,7 +19,10 @@ import {
 	DESTRUCTIVE_WRITE_TOOL,
 	READ_ONLY_TOOL,
 } from "@/mcp/protocol/annotations.js";
-import { requestClientCapabilities } from "@/mcp/protocol/client-capabilities.js";
+import {
+	requestClientCapabilities,
+	supportsFormElicitation,
+} from "@/mcp/protocol/client-capabilities.js";
 import type { ApprovalController } from "@/mcp/protocol/elicitation.js";
 import {
 	jsonResponse,
@@ -131,16 +134,7 @@ export function registerSendTools(input: {
 	const { server, config, sends, approval, workflow } = input;
 	const sender = { from: configuredSenderSchema(config).optional() };
 	const checkApprovalSupport = (ctx: ServerContext) => () => {
-		const elicitation = requestClientCapabilities(server, ctx)?.elicitation;
-		// The MCP SDK accepts a bare elicitation declaration as form support.
-		if (
-			elicitation &&
-			typeof elicitation === "object" &&
-			(("form" in elicitation && elicitation.form !== undefined) ||
-				!("url" in elicitation) ||
-				elicitation.url === undefined)
-		)
-			return;
+		if (supportsFormElicitation(requestClientCapabilities(server, ctx))) return;
 		throw new MailError(
 			"APPROVAL_DENIED",
 			"This client does not support MCP form elicitation. Use a client with approval forms or send the message in Proton Mail.",

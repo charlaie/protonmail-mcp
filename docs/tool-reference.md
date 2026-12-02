@@ -112,7 +112,7 @@ The journal reserves each active message identity and Message-ID across inbox, d
 
 ### Send recovery
 
-New sends require a client that declares MCP form elicitation. A missing or URL-only declaration is refused before a send is prepared. Previously attempted operations remain available through the journal.
+New sends require a client that declares an explicit `elicitation.form` capability. A missing or URL-only declaration is refused before a send is prepared, as is a bare `elicitation: {}` in per-request capabilities. The MCP SDK reads a bare declaration in the stdio initialization handshake as form support. Previously attempted operations remain available through the journal.
 
 For example, use a new UUID when asking to send a draft:
 

@@ -165,11 +165,17 @@ function forwardArgs() {
 }
 
 test("sends without approval forms are refused before reading source bodies or preparing sends", async (t) => {
-	for (const legacy of [false, true]) {
-		await t.test(legacy ? "legacy stdio" : "modern MCP", async (t) => {
+	const unsupported: { legacy: boolean; capabilities: ClientCapabilities }[] = [
+		{ legacy: true, capabilities: {} },
+		{ legacy: false, capabilities: { elicitation: {} } },
+		{ legacy: false, capabilities: { elicitation: { url: {} } } },
+	];
+	for (const { legacy, capabilities } of unsupported) {
+		const protocol = legacy ? "legacy stdio" : "modern MCP";
+		await t.test(`${protocol} ${JSON.stringify(capabilities)}`, async (t) => {
 			const client = await fixture(t, {
 				changedDuringLegacyApproval: legacy ? false : undefined,
-				capabilities: legacy ? {} : { elicitation: { url: {} } },
+				capabilities,
 			});
 			for (const [name, args] of [
 				[
