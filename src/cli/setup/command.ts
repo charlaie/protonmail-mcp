@@ -119,16 +119,20 @@ export async function runSetupCommand({
 	const { mailboxes } = connection;
 	const policyFile = connection.config.storage.policyFile;
 	const expectedPolicy = await readOptionalTextFile(policyFile);
-	const policy = await choosePolicy(section, connection.config, mailboxes);
-	if (!policy) return;
+	const chosen = await choosePolicy(section, connection.config, mailboxes);
+	if (!chosen) return;
+	const { policy, edited } = chosen;
 	const config = await chooseSendApproval(section, connection.config, policy);
 
 	heading("Review");
 	prompts.note(
-		settingsReview(policy, configPath, config, existing),
+		settingsReview(policy, configPath, config, existing, edited),
 		"Review before saving",
 	);
-	if (!(await confirm("Save these settings and permissions?", true))) {
+	const question = edited
+		? "Save these settings and permissions?"
+		: "Save these connection settings? Permissions stay as they are.";
+	if (!(await confirm(question, true))) {
 		prompts.outro("Nothing was saved.");
 		return;
 	}
@@ -274,7 +278,7 @@ async function choosePolicy(
 	section: SetupSection,
 	config: ServerConfig,
 	mailboxes: BridgeMailboxes,
-): Promise<ConfiguredPolicy | null> {
+): Promise<{ policy: ConfiguredPolicy; edited: boolean } | null> {
 	const account = config.bridge.user;
 	const loadedPolicy = await loadReplaceable(
 		() => loadReadPolicy(config.storage.policyFile),
@@ -287,8 +291,12 @@ async function choosePolicy(
 	const previous = loadedPolicy.value;
 
 	requirePolicyAccount(previous, account);
-	if (section === "credentials" && previous) return previous;
-	return configurePermissions(account, mailboxes, previous);
+	if (section === "credentials" && previous)
+		return { policy: previous, edited: false };
+	return {
+		policy: await configurePermissions(account, mailboxes, previous),
+		edited: true,
+	};
 }
 
 const SEND_TOOLS: readonly ToolName[] = [
@@ -400,10 +408,12 @@ function settingsReview(
 	configPath: string,
 	config: ServerConfig,
 	previous: ServerConfig | null,
+	permissionsEdited: boolean,
 ) {
 	const { storage } = config;
 	const sends = policy.allowedTools.some((tool) => SEND_TOOLS.includes(tool));
 	return [
+		...(permissionsEdited ? [] : ["Permissions (unchanged):"]),
 		permissionReview(policy),
 		...(sends
 			? [
