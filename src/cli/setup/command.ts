@@ -144,7 +144,9 @@ export async function runSetupCommand({
 		expectedPolicy,
 	});
 	prompts.log.success(
-		"Configuration and access policy saved. Restart running MCP servers to refresh tool visibility.",
+		edited
+			? "Configuration and access policy saved. Restart running MCP servers to refresh tool visibility."
+			: "Configuration saved; permissions are unchanged. Restart running MCP servers to apply it.",
 	);
 	await removeReplacedPassword(existing, config);
 
