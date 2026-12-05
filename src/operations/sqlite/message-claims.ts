@@ -66,7 +66,7 @@ export function assertDeletionReserved(
 	)
 		throw new MailError(
 			"OPERATION_CONFLICT",
-			"Draft deletion took too long and its reservation lapsed. Nothing was deleted. Read the draft again before retrying.",
+			"Draft deletion took too long, so its reservation has lapsed or is about to. Nothing was deleted. Read the draft again before retrying.",
 			"refresh_identity",
 		);
 }

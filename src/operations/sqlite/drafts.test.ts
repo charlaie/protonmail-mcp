@@ -55,10 +55,10 @@ test("a deletion must still hold a fresh reservation right before IMAP deletion"
 	const identity = { mailbox: "Drafts", uid: 6, uidValidity: "9" };
 	const start = Date.now();
 	const reservation = await drafts.reserveDeletion(identity, undefined, start);
-	await drafts.confirmDeletion(identity, reservation, start + 60_000);
+	await drafts.confirmDeletion(identity, reservation, () => start + 60_000);
 	await assert.rejects(
-		drafts.confirmDeletion(identity, reservation, start + 6 * 60 * 1000),
-		{ message: /reservation lapsed\. Nothing was deleted/ },
+		drafts.confirmDeletion(identity, reservation, () => start + 6 * 60 * 1000),
+		{ message: /has lapsed or is about to\. Nothing was deleted/ },
 		"a stalled delete stops before its reservation can lapse",
 	);
 
@@ -68,11 +68,14 @@ test("a deletion must still hold a fresh reservation right before IMAP deletion"
 		assertMessageMutable(db, identity, undefined, later);
 	});
 	const successor = await drafts.reserveDeletion(identity, undefined, later);
-	await assert.rejects(drafts.confirmDeletion(identity, reservation, later), {
-		code: "OPERATION_CONFLICT",
-	});
+	await assert.rejects(
+		drafts.confirmDeletion(identity, reservation, () => later),
+		{
+			code: "OPERATION_CONFLICT",
+		},
+	);
 	await drafts.releaseDeletion(identity, reservation);
-	await drafts.confirmDeletion(identity, successor, later);
+	await drafts.confirmDeletion(identity, successor, () => later);
 });
 
 test("malformed deletion reservations count as lapsed", async (t) => {

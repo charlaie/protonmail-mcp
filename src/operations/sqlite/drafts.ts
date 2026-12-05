@@ -205,13 +205,14 @@ export function createDraftJournal({
 		) =>
 			transaction((db) => reserveDraftDeletion(db, identity, messageId, now)),
 
+		/** The clock is read after the lock, so waiting for it cannot shrink the margin. */
 		confirmDeletion: (
 			identity: GetMessageInput,
 			reservation: string,
-			now = Date.now(),
+			now: () => number = Date.now,
 		) =>
 			transaction((db) =>
-				assertDeletionReserved(db, identity, reservation, now),
+				assertDeletionReserved(db, identity, reservation, now()),
 			),
 
 		releaseDeletion: (identity: GetMessageInput, reservation: string) =>
