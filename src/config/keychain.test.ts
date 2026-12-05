@@ -1,8 +1,10 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
+	initialCredentialStore,
 	macKeychain,
 	platformKeychain,
+	replacedKeychainAccount,
 	secretToolKeychain,
 } from "./keychain.js";
 
@@ -75,4 +77,43 @@ test("keychain support is explicit per platform", () => {
 	assert.equal(typeof platformKeychain("darwin"), "object");
 	assert.equal(typeof platformKeychain("linux"), "object");
 	assert.match(String(platformKeychain("win32")), /not supported on win32/);
+});
+
+test("keychain deletion tolerates an absent entry and reports real failures", async () => {
+	const removed = runner({ code: 0 });
+	await macKeychain(removed.run).delete("bridge@example.com");
+	assert.deepEqual(removed.calls[0]?.args.slice(0, 1), [
+		"delete-generic-password",
+	]);
+	await macKeychain(runner({ code: 44 }).run).delete("bridge@example.com");
+	await assert.rejects(
+		macKeychain(runner({ code: 51 }).run).delete("bridge@example.com"),
+		/did not remove/,
+	);
+	const cleared = runner({ code: 0 });
+	await secretToolKeychain(cleared.run).delete("bridge@example.com");
+	assert.equal(cleared.calls[0]?.args[0], "clear");
+});
+
+test("setup keeps existing storage by default and removes only keychain copies it stops using", () => {
+	assert.equal(initialCredentialStore(undefined, true), "keychain");
+	assert.equal(initialCredentialStore(undefined, false), "file");
+	assert.equal(initialCredentialStore("keychain", false), "keychain");
+
+	const keychain = {
+		credentialStore: "keychain",
+		bridge: { user: "a@example.com" },
+	};
+	const file = { credentialStore: "file", bridge: { user: "a@example.com" } };
+	assert.equal(replacedKeychainAccount(keychain, file), "a@example.com");
+	assert.equal(
+		replacedKeychainAccount(keychain, {
+			...keychain,
+			bridge: { user: "b@example.com" },
+		}),
+		"a@example.com",
+	);
+	assert.equal(replacedKeychainAccount(keychain, keychain), undefined);
+	assert.equal(replacedKeychainAccount(file, keychain), undefined);
+	assert.equal(replacedKeychainAccount(null, file), undefined);
 });

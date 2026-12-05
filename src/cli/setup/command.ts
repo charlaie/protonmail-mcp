@@ -6,7 +6,11 @@ import {
 	launchSpecification,
 } from "@/cli/clients/configuration.js";
 import { checkMcpStartup } from "@/cli/diagnostics/mcp.js";
-import { platformKeychain } from "@/config/keychain.js";
+import {
+	initialCredentialStore,
+	platformKeychain,
+	replacedKeychainAccount,
+} from "@/config/keychain.js";
 import { getDefaultStorage } from "@/config/paths.js";
 import { commitSettings, requirePolicyAccount } from "@/config/settings.js";
 import {
@@ -33,7 +37,12 @@ import {
 	validatedText,
 } from "./prompts.js";
 
-type SetupSection = "all" | "credentials" | "permissions" | "client";
+type SetupSection =
+	| "all"
+	| "credentials"
+	| "permissions"
+	| "approval"
+	| "client";
 type Storage = ServerConfig["storage"];
 type ConfiguredPolicy = Awaited<ReturnType<typeof configurePermissions>>;
 
@@ -81,6 +90,14 @@ export async function runSetupCommand({
 		await configureClients(configPath, entryPath, serverName);
 		return;
 	}
+	if (section === "approval") {
+		if (!existing)
+			throw new Error(
+				"Configure this account first with protonmail-mcp setup.",
+			);
+		await configureApproval(configPath, existing, expectedConfig);
+		return;
+	}
 	if (section === "permissions" && !existing)
 		throw new Error(
 			"Configure Bridge credentials first with protonmail-mcp setup.",
@@ -108,7 +125,7 @@ export async function runSetupCommand({
 
 	heading("Review");
 	prompts.note(
-		settingsReview(policy, configPath, config),
+		settingsReview(policy, configPath, config, existing),
 		"Review before saving",
 	);
 	if (!(await confirm("Save these settings and permissions?", true))) {
@@ -125,6 +142,7 @@ export async function runSetupCommand({
 	prompts.log.success(
 		"Configuration and access policy saved. Restart running MCP servers to refresh tool visibility.",
 	);
+	await removeReplacedPassword(existing, config);
 
 	await reportMcpStartup(
 		launchSpecification({ configPath, entryPath }),
@@ -198,7 +216,10 @@ async function connectToBridge(input: {
 	)
 		bridge = await configureConnection(bridge);
 	if (section !== "permissions")
-		credentialStore = await chooseCredentialStore(credentialStore);
+		credentialStore = await chooseCredentialStore(
+			credentialStore,
+			input.bridge === undefined,
+		);
 
 	while (true) {
 		if (!bridge) throw new Error("Bridge credentials are missing.");
@@ -225,13 +246,14 @@ async function connectToBridge(input: {
  */
 async function chooseCredentialStore(
 	current: CredentialStore | undefined,
+	isNewConfig: boolean,
 ): Promise<CredentialStore> {
 	const keychain = platformKeychain();
 	if (typeof keychain === "string") return "file";
 	return answer(
 		prompts.select<CredentialStore>({
 			message: "Where should the Bridge password be stored?",
-			initialValue: current ?? "keychain",
+			initialValue: initialCredentialStore(current, isNewConfig),
 			options: [
 				{
 					value: "keychain",
@@ -318,10 +340,66 @@ async function chooseSendApproval(
 	return { ...config, sendApproval };
 }
 
+/** Removes a keychain copy the saved config no longer reads. */
+async function removeReplacedPassword(
+	previous: ServerConfig | null,
+	config: ServerConfig,
+) {
+	const account = replacedKeychainAccount(previous, config);
+	const keychain = platformKeychain();
+	if (account === undefined || typeof keychain === "string") return;
+	try {
+		await keychain.delete(account);
+		prompts.log.info("Removed the previous password from the OS keychain.");
+	} catch {
+		prompts.log.warn(
+			`Could not remove the previous password from the OS keychain. Delete the "protonmail-mcp Bridge password" entry for ${account} manually.`,
+		);
+	}
+}
+
+/** Changes only where sends are approved, without revisiting permissions. */
+async function configureApproval(
+	configPath: string,
+	existing: ServerConfig,
+	expectedConfig: string | null,
+) {
+	const policyFile = existing.storage.policyFile;
+	const expectedPolicy = await readOptionalTextFile(policyFile);
+	const policy = await loadReadPolicy(policyFile);
+	requirePolicyAccount(policy, existing.bridge.user);
+	if (!policy)
+		throw new Error(
+			"Configure permissions first with protonmail-mcp setup --section permissions.",
+		);
+	const config = await chooseSendApproval("approval", existing, policy);
+	if (config === existing) {
+		prompts.outro(
+			"No sending tools are granted, so there is no send approval to configure.",
+		);
+		return;
+	}
+	if (config.sendApproval === existing.sendApproval) {
+		prompts.outro("Send approval is unchanged. Nothing was saved.");
+		return;
+	}
+	await commitSettings({
+		configPath,
+		config,
+		policy,
+		expectedConfig,
+		expectedPolicy,
+	});
+	prompts.outro(
+		`Send approval saved: ${SEND_APPROVAL_LABELS[config.sendApproval ?? "client"]}. Restart running MCP servers to apply it.`,
+	);
+}
+
 function settingsReview(
 	policy: ConfiguredPolicy,
 	configPath: string,
 	config: ServerConfig,
+	previous: ServerConfig | null,
 ) {
 	const { storage } = config;
 	const sends = policy.allowedTools.some((tool) => SEND_TOOLS.includes(tool));
@@ -337,6 +415,9 @@ function settingsReview(
 		`Policy: ${storage.policyFile}`,
 		`Journal: ${storage.operationsDirectory}`,
 		`Bridge password: [hidden], stored in ${config.credentialStore === "keychain" ? "the OS keychain" : "the config file"}`,
+		...(replacedKeychainAccount(previous, config) === undefined
+			? []
+			: ["The previous keychain copy will be removed after saving."]),
 	].join("\n");
 }
 

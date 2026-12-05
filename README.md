@@ -57,6 +57,7 @@ Search supports pagination and read and starred filters. Drafts have stable IDs 
 | I want to… | Command |
 | --- | --- |
 | Change permissions | `pnpm run setup --section permissions` |
+| Change where you approve sends | `pnpm run setup --section approval` |
 | Update Bridge credentials or aliases | `pnpm run setup --section credentials` |
 | Add another client | `pnpm run setup --section client` |
 | Diagnose connection or startup issues | `pnpm run doctor` |

@@ -60,6 +60,7 @@ const SetupSectionSchema = z.enum([
 	"all",
 	"credentials",
 	"permissions",
+	"approval",
 	"client",
 ]);
 
@@ -85,7 +86,7 @@ function usage() {
 		"",
 		"Options:",
 		`  --config <path>                          Default: ${getConfigFilePath()}`,
-		"  --section <all|credentials|permissions|client>  Setup section",
+		"  --section <all|credentials|permissions|approval|client>  Setup section",
 		"  --name <name>                            Client entry name; default protonmail",
 		"  --output <path>                          Save a new client configuration snippet",
 		"  --install <path>                         Preview and merge into a client config after confirmation",

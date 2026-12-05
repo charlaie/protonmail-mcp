@@ -153,6 +153,9 @@ function memoryKeychain() {
 		write: async (account: string, password: string) => {
 			entries.set(account, password);
 		},
+		delete: async (account: string) => {
+			entries.delete(account);
+		},
 	};
 	return { entries, provider: () => keychain };
 }

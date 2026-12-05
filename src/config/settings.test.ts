@@ -126,6 +126,9 @@ test("setup commits a keychain-backed password to the keychain, not the config f
 		write: async (account: string, password: string) => {
 			saved.set(account, password);
 		},
+		delete: async (account: string) => {
+			saved.delete(account);
+		},
 	};
 	await commitSettings(
 		{ ...input, config: { ...input.config, credentialStore: "keychain" } },
