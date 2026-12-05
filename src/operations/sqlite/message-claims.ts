@@ -30,12 +30,45 @@ export function deletionReservation(now: number) {
 	return `${DELETION_PREFIX}${now + DELETION_TTL_MS}:${randomUUID()}`;
 }
 
+/** Deletions must finish with at least this much reservation left. */
+const DELETION_MARGIN_MS = 5 * 60 * 1000;
+
+const DELETION_PATTERN =
+	/^delete_draft:(\d{1,15}):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** When a well-formed reservation lapses; malformed ones have already lapsed. */
+function deletionExpiry(operationId: string) {
+	const match = DELETION_PATTERN.exec(operationId);
+	return match ? Number(match[1]) : 0;
+}
+
 function isLapsedDeletion(operationId: string, now: number) {
-	if (!operationId.startsWith(DELETION_PREFIX)) return false;
-	const expiresAt = Number(
-		operationId.slice(DELETION_PREFIX.length).split(":")[0],
+	return (
+		operationId.startsWith(DELETION_PREFIX) &&
+		deletionExpiry(operationId) <= now
 	);
-	return !Number.isFinite(expiresAt) || expiresAt <= now;
+}
+
+/**
+ * Immediately before IMAP deletion, the reservation must still be held with
+ * ample time left, so a stalled delete cannot outlive its reservation.
+ */
+export function assertDeletionReserved(
+	db: DatabaseSync,
+	identity: GetMessageInput,
+	reservation: string,
+	now: number,
+) {
+	const owner = claimOwner(db, "draft_mutations", messageIdentityKey(identity));
+	if (
+		owner !== reservation ||
+		deletionExpiry(reservation) - now < DELETION_MARGIN_MS
+	)
+		throw new MailError(
+			"OPERATION_CONFLICT",
+			"Draft deletion took too long and its reservation lapsed. Nothing was deleted. Read the draft again before retrying.",
+			"refresh_identity",
+		);
 }
 
 function conflict(operationId: string): never {

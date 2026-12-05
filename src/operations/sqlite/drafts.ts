@@ -14,6 +14,7 @@ import {
 	resolveDraftIdentity,
 } from "./draft-identities.js";
 import {
+	assertDeletionReserved,
 	assertMessageMutable,
 	deletionReservation,
 	messageIdentityKey,
@@ -203,6 +204,15 @@ export function createDraftJournal({
 			now = Date.now(),
 		) =>
 			transaction((db) => reserveDraftDeletion(db, identity, messageId, now)),
+
+		confirmDeletion: (
+			identity: GetMessageInput,
+			reservation: string,
+			now = Date.now(),
+		) =>
+			transaction((db) =>
+				assertDeletionReserved(db, identity, reservation, now),
+			),
 
 		releaseDeletion: (identity: GetMessageInput, reservation: string) =>
 			transaction((db) => {

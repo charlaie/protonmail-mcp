@@ -294,7 +294,10 @@ async function deleteDraftAtRevision(
 	expectedRevision: string,
 	accepts: MessageFilter,
 	authorize: MailWriteAuthorization,
-	reserve: (messageId: string | undefined) => Promise<() => Promise<void>>,
+	reserve: (messageId: string | undefined) => Promise<{
+		confirm: () => Promise<void>;
+		release: () => Promise<void>;
+	}>,
 ): Promise<DraftDeletion> {
 	const current = await inspectDraftForCleanup(client, input, accepts);
 	if (!current) return { status: "already_absent" };
@@ -310,7 +313,7 @@ async function deleteDraftAtRevision(
 			"Draft deletion requires UIDPLUS. Delete the draft in Proton Mail.",
 			"never",
 		);
-	const release = await reserve(current.original.messageId);
+	const { confirm, release } = await reserve(current.original.messageId);
 	try {
 		// Another process may have changed the draft before the reservation.
 		const reserved = await inspectDraftForCleanup(client, input, accepts);
@@ -322,6 +325,7 @@ async function deleteDraftAtRevision(
 				"refresh_identity",
 			);
 		await authorize(input.mailbox, [reserved.summary]);
+		await confirm();
 		if (!(await deleteConfirmed(client, input.uid)))
 			throw new MailError(
 				"OPERATION_FAILED",
@@ -620,7 +624,10 @@ export function createDraftService(
 							identity,
 							messageId,
 						);
-						return () => store.releaseDeletion(identity, reservation);
+						return {
+							confirm: () => store.confirmDeletion(identity, reservation),
+							release: () => store.releaseDeletion(identity, reservation),
+						};
 					},
 				),
 			);
