@@ -9,6 +9,7 @@ import { errorResponse } from "./responses.js";
 const DEFAULT_WAIT_MS = 40_000;
 const DEFAULT_DIALOG_SECONDS = 5 * 60;
 const DEFAULT_RETENTION_MS = 10 * 60 * 1000;
+const DEFAULT_GRACE_MS = 30_000;
 
 type Pending = {
 	outcome: Promise<DialogOutcome>;
@@ -28,6 +29,8 @@ export type DesktopApprovalOptions = {
 	dialogSeconds?: number;
 	/** How long an answered dialog waits for the agent to collect it. */
 	retentionMs?: number;
+	/** Extra time before the server closes a dialog that ignored its own timeout. */
+	graceMs?: number;
 	now?: () => number;
 };
 
@@ -98,6 +101,7 @@ export function withDesktopSendApproval(
 	const waitMs = options.waitMs ?? DEFAULT_WAIT_MS;
 	const dialogSeconds = options.dialogSeconds ?? DEFAULT_DIALOG_SECONDS;
 	const retentionMs = options.retentionMs ?? DEFAULT_RETENTION_MS;
+	const graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
 	const now = options.now ?? Date.now;
 	const dialogs = new Map<string, Pending>();
 
@@ -110,21 +114,40 @@ export function withDesktopSendApproval(
 				dialogs.delete(key);
 	}
 
+	/**
+	 * A stalled dialog process must not hold the one-dialog slot forever, so
+	 * the server enforces the deadline itself and closes the dialog.
+	 */
+	function boundedDialog(input: SendApprovalInput): Promise<DialogOutcome> {
+		const close = new AbortController();
+		const stopTimer = new AbortController();
+		const shown = options
+			.dialog({
+				message: sendApprovalMessage(input),
+				timeoutSeconds: dialogSeconds,
+				signal: close.signal,
+			})
+			.catch((error: unknown) => ({
+				kind: "unavailable" as const,
+				reason:
+					error instanceof Error ? error.message : "The dialog failed to run.",
+			}))
+			.finally(() => stopTimer.abort());
+		const expired = sleep(dialogSeconds * 1000 + graceMs, undefined, {
+			ref: false,
+			signal: stopTimer.signal,
+		}).then(
+			(): DialogOutcome => {
+				close.abort();
+				return { kind: "timed_out" };
+			},
+			() => new Promise<DialogOutcome>(() => undefined),
+		);
+		return Promise.race([shown, expired]);
+	}
+
 	function open(input: SendApprovalInput): Pending {
-		const pending: Pending = {
-			outcome: options
-				.dialog({
-					message: sendApprovalMessage(input),
-					timeoutSeconds: dialogSeconds,
-				})
-				.catch((error: unknown) => ({
-					kind: "unavailable" as const,
-					reason:
-						error instanceof Error
-							? error.message
-							: "The dialog failed to run.",
-				})),
-		};
+		const pending: Pending = { outcome: boundedDialog(input) };
 		pending.outcome.then((outcome) => {
 			pending.settled = outcome;
 			pending.settledAt = now();

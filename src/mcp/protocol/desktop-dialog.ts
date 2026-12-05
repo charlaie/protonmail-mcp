@@ -12,11 +12,14 @@ export type DialogOutcome =
 export type DesktopDialog = (request: {
 	message: string;
 	timeoutSeconds: number;
+	/** Aborted when the server gives up on the dialog; the dialog must close. */
+	signal?: AbortSignal;
 }) => Promise<DialogOutcome>;
 
 type Run = (
 	file: string,
 	args: string[],
+	signal?: AbortSignal,
 ) => Promise<{ code: number; stdout: string }>;
 
 const TITLE = "Proton Mail MCP: approve send";
@@ -36,12 +39,16 @@ end run`;
 const openDialogs = new Set<ChildProcess>();
 
 /** Runs one dialog process and tracks it until it exits. */
-export function runDialogProcess(file: string, args: string[]) {
+export function runDialogProcess(
+	file: string,
+	args: string[],
+	signal?: AbortSignal,
+) {
 	return new Promise<{ code: number; stdout: string }>((resolve, reject) => {
 		const child = execFile(
 			file,
 			args,
-			{ encoding: "utf8" },
+			{ encoding: "utf8", ...(signal ? { signal } : {}) },
 			(error, stdout) => {
 				openDialogs.delete(child);
 				if (error && typeof error.code !== "number") reject(error);
@@ -103,19 +110,17 @@ export function macDialog(
 	runner: Run = runDialogProcess,
 	now = Date.now,
 ): DesktopDialog {
-	return ({ message, timeoutSeconds }) =>
+	return ({ message, timeoutSeconds, signal }) =>
 		withMessageFile(message, async (path) => {
 			const deadline = now() + timeoutSeconds * 1000;
 			while (true) {
 				const remaining = Math.ceil((deadline - now()) / 1000);
-				if (remaining <= 0) return { kind: "timed_out" };
-				const { code, stdout } = await runner("osascript", [
-					"-e",
-					MAC_SCRIPT,
-					dialogSummary(message),
-					TITLE,
-					String(remaining),
-				]);
+				if (remaining <= 0 || signal?.aborted) return { kind: "timed_out" };
+				const { code, stdout } = await runner(
+					"osascript",
+					["-e", MAC_SCRIPT, dialogSummary(message), TITLE, String(remaining)],
+					signal,
+				);
 				const answer = stdout.trim();
 				if (code !== 0 || answer === DENY) return { kind: "denied" };
 				if (answer === SEND) return { kind: "approved" };
@@ -128,19 +133,23 @@ export function macDialog(
 
 /** Linux: zenity shows the full message; Send is enabled only after the checkbox. */
 export function zenityDialog(runner: Run = runDialogProcess): DesktopDialog {
-	return ({ message, timeoutSeconds }) =>
+	return ({ message, timeoutSeconds, signal }) =>
 		withMessageFile(message, async (path) => {
-			const { code } = await runner("zenity", [
-				"--text-info",
-				`--title=${TITLE}`,
-				`--filename=${path}`,
-				"--checkbox=I reviewed the recipients, body, and attachments",
-				`--ok-label=${SEND}`,
-				`--cancel-label=${DENY}`,
-				`--timeout=${timeoutSeconds}`,
-				"--width=720",
-				"--height=640",
-			]);
+			const { code } = await runner(
+				"zenity",
+				[
+					"--text-info",
+					`--title=${TITLE}`,
+					`--filename=${path}`,
+					"--checkbox=I reviewed the recipients, body, and attachments",
+					`--ok-label=${SEND}`,
+					`--cancel-label=${DENY}`,
+					`--timeout=${timeoutSeconds}`,
+					"--width=720",
+					"--height=640",
+				],
+				signal,
+			);
 			if (code === 0) return { kind: "approved" };
 			if (code === 5) return { kind: "timed_out" };
 			return { kind: "denied" };

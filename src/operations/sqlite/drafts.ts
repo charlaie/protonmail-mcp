@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
 	type DraftOperation,
@@ -13,7 +14,11 @@ import {
 	requireUnusedDraftId,
 	resolveDraftIdentity,
 } from "./draft-identities.js";
-import { assertMessageMutable, messageIdentityKey } from "./message-claims.js";
+import {
+	assertMessageMutable,
+	DELETION_PREFIX,
+	messageIdentityKey,
+} from "./message-claims.js";
 import { isRecordedReplay, operationRecords, selectRecord } from "./records.js";
 
 type DraftClaim = Omit<DraftOperation, "draftId">;
@@ -136,6 +141,27 @@ function recordDraftCleanup(
 	});
 }
 
+/**
+ * A deletion left reserved by a crash is replaced by the next delete_draft
+ * call; deletions only ever remove the exact revision they read.
+ */
+function reserveDraftDeletion(
+	db: DatabaseSync,
+	identity: GetMessageInput,
+	messageId: string | undefined,
+) {
+	const key = messageIdentityKey(identity);
+	db.prepare(
+		"DELETE FROM draft_mutations WHERE identity = ? AND substr(operation_id, 1, ?) = ?",
+	).run(key, DELETION_PREFIX.length, DELETION_PREFIX);
+	assertMessageMutable(db, identity, messageId);
+	const reservation = `${DELETION_PREFIX}${randomUUID()}`;
+	db.prepare(
+		"INSERT INTO draft_mutations (identity, operation_id) VALUES (?, ?)",
+	).run(key, reservation);
+	return reservation;
+}
+
 export function createDraftStore(account: string, directory?: string) {
 	return createDraftJournal(createOperationDatabase(account, directory));
 }
@@ -174,10 +200,18 @@ export function createDraftJournal({
 			use((db) => draftRecords.listUnresolved(db, limit, offset)),
 		countUnresolved: () => use(draftRecords.countUnresolved),
 
-		/** Refuses a draft that a send, edit, or inbox operation still holds. */
-		assertMutable: (identity: GetMessageInput, messageId?: string) =>
+		/**
+		 * Reserves a draft for deletion in the transaction that checks it is
+		 * free, so no send, edit or inbox operation can claim it meanwhile.
+		 */
+		reserveDeletion: (identity: GetMessageInput, messageId?: string) =>
+			transaction((db) => reserveDraftDeletion(db, identity, messageId)),
+
+		releaseDeletion: (identity: GetMessageInput, reservation: string) =>
 			transaction((db) => {
-				assertMessageMutable(db, identity, messageId);
+				db.prepare(
+					"DELETE FROM draft_mutations WHERE identity = ? AND operation_id = ?",
+				).run(messageIdentityKey(identity), reservation);
 			}),
 
 		claim: (record: DraftClaim, sourceMessageId?: string) =>

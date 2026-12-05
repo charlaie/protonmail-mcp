@@ -19,7 +19,16 @@ export function messageIdentityKey(identity: GetMessageInput) {
 	});
 }
 
+/** Operation IDs of in-progress delete_draft reservations. */
+export const DELETION_PREFIX = "delete_draft:";
+
 function conflict(operationId: string): never {
+	if (operationId.startsWith(DELETION_PREFIX))
+		throw new MailError(
+			"OPERATION_CONFLICT",
+			"A delete_draft call is deleting this draft. Read the draft again; if delete_draft was interrupted, repeat it to finish or release the draft.",
+			"reconcile",
+		);
 	throw new MailError(
 		"OPERATION_CONFLICT",
 		`Message identity is reserved by operation ${operationId}. Inspect that operation; do not change operation IDs to retry an uncertain write.`,

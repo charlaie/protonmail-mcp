@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -550,6 +550,7 @@ test("mailbox lists paginate exact paths", async (t) => {
 test("mailbox lists show which inbox actions policy grants in each readable mailbox", async (t) => {
 	const { client, fake, policy, policyFile } = await fixture(t, [
 		"list_mailboxes",
+		"manage_message",
 	]);
 	fake.mailboxes.set("Archive", []);
 	fake.mailboxes.set("Drafts", []);
@@ -582,6 +583,26 @@ test("mailbox lists show which inbox actions policy grants in each readable mail
 		"Folders/Private": [],
 		INBOX: ["archive", "star"],
 	});
+
+	const current = JSON.parse(await readFile(policyFile, "utf8"));
+	await saveReadPolicy(
+		{ ...current, allowedTools: ["list_mailboxes"] },
+		policyFile,
+	);
+	const withoutTool = MailboxesOutputSchema.parse(
+		(
+			(await client.callTool("list_mailboxes", {})) as {
+				structuredContent: unknown;
+			}
+		).structuredContent,
+	);
+	assert.ok("mailboxes" in withoutTool);
+	assert.ok(
+		withoutTool.mailboxes.every(
+			(mailbox) => mailbox.allowedInboxActions.length === 0,
+		),
+		"actions need the manage_message grant",
+	);
 });
 
 test("an empty text-filtered search suggests the sender and date fallback", async (t) => {

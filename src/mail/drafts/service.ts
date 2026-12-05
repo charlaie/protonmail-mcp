@@ -294,7 +294,7 @@ async function deleteDraftAtRevision(
 	expectedRevision: string,
 	accepts: MessageFilter,
 	authorize: MailWriteAuthorization,
-	assertMutable: (messageId: string | undefined) => Promise<void>,
+	reserve: (messageId: string | undefined) => Promise<() => Promise<void>>,
 ): Promise<DraftDeletion> {
 	const current = await inspectDraftForCleanup(client, input, accepts);
 	if (!current) return { status: "already_absent" };
@@ -310,14 +310,27 @@ async function deleteDraftAtRevision(
 			"Draft deletion requires UIDPLUS. Delete the draft in Proton Mail.",
 			"never",
 		);
-	await assertMutable(current.original.messageId);
-	await authorize(input.mailbox, [current.summary]);
-	if (!(await deleteConfirmed(client, input.uid)))
-		throw new MailError(
-			"OPERATION_FAILED",
-			"Draft deletion was not confirmed. Retry with the same arguments; an absent draft is reported as already_absent.",
-			"safe",
-		);
+	const release = await reserve(current.original.messageId);
+	try {
+		// Another process may have changed the draft before the reservation.
+		const reserved = await inspectDraftForCleanup(client, input, accepts);
+		if (!reserved) return { status: "already_absent" };
+		if (reserved.fingerprint !== expectedRevision)
+			throw new MailError(
+				"DRAFT_CHANGED",
+				"Draft revision changed. Nothing was deleted. Read get_draft again and confirm with the user before deleting.",
+				"refresh_identity",
+			);
+		await authorize(input.mailbox, [reserved.summary]);
+		if (!(await deleteConfirmed(client, input.uid)))
+			throw new MailError(
+				"OPERATION_FAILED",
+				"Draft deletion was not confirmed. Retry with the same arguments; an absent draft is reported as already_absent.",
+				"safe",
+			);
+	} finally {
+		await release();
+	}
 	return { status: "deleted" };
 }
 
@@ -602,7 +615,13 @@ export function createDraftService(
 					request.expectedRevision,
 					accepts,
 					authorize,
-					(messageId) => store.assertMutable(identity, messageId),
+					async (messageId) => {
+						const reservation = await store.reserveDeletion(
+							identity,
+							messageId,
+						);
+						return () => store.releaseDeletion(identity, reservation);
+					},
 				),
 			);
 			return { ...identity, ...deletion };

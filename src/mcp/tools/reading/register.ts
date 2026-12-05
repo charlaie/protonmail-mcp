@@ -43,7 +43,9 @@ async function mailboxesWithReadPolicy(
 			policy !== null &&
 			selectable &&
 			canReadMailbox(policy, mailbox.path);
-		const writes = allowedByReadPolicy ? policy?.inboxWrites : undefined;
+		const canManage = policy?.allowedTools.includes("manage_message") ?? false;
+		const writes =
+			allowedByReadPolicy && canManage ? policy?.inboxWrites : undefined;
 		const allowedInboxActions =
 			writes?.mode === "enabled" &&
 			mailbox.specialUse !== "\\Drafts" &&

@@ -189,3 +189,30 @@ test("answered dialogs that are never collected expire", async () => {
 	await approval.requireSendApproval(request, forgedAcceptance);
 	assert.equal(opened.length, 2, "an expired approval asks again");
 });
+
+test("a dialog that ignores its own timeout is closed and frees the dialog slot", async () => {
+	let signal: AbortSignal | undefined;
+	let shown = 0;
+	const approval = withDesktopSendApproval(createApprovalController(), {
+		dialog: (request) => {
+			shown++;
+			signal = request.signal;
+			return new Promise(() => undefined);
+		},
+		waitMs: 200,
+		dialogSeconds: 0,
+		graceMs: 20,
+	});
+	const request = input();
+	const stalled = errorOf(
+		await approval.requireSendApproval(request, forgedAcceptance),
+	);
+	assert.match(stalled.message, /closed without an answer/);
+	assert.equal(signal?.aborted, true, "the stalled dialog is told to close");
+	const next = await approval.requireSendApproval(
+		input("other@example.com"),
+		forgedAcceptance,
+	);
+	assert.equal(shown, 2, "a new dialog can open");
+	assert.equal(errorOf(next).message.includes("Another desktop"), false);
+});

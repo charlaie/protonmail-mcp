@@ -138,3 +138,21 @@ test("open dialog processes are closed when the server stops", async () => {
 	stdin.emit("close");
 	await assert.rejects(disconnected);
 });
+
+test("aborting a dialog closes its process", async () => {
+	const close = new AbortController();
+	const dialog = runDialogProcess("sleep", ["30"], close.signal);
+	close.abort();
+	await assert.rejects(dialog);
+	const answers: string[] = [];
+	const aborted = new AbortController();
+	aborted.abort();
+	assert.deepEqual(
+		await macDialog(async () => {
+			answers.push("shown");
+			return { code: 0, stdout: "Send\n" };
+		})({ ...request, signal: aborted.signal }),
+		{ kind: "timed_out" },
+	);
+	assert.deepEqual(answers, [], "an aborted dialog never opens");
+});
