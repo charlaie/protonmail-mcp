@@ -19,7 +19,8 @@ The version 1 server config contains `bridge` settings and optional `storage` pa
   "storage": {
     "policyFile": "read-policy.json",
     "operationsDirectory": "send-operations"
-  }
+  },
+  "sendApproval": "client"
 }
 ```
 
@@ -61,7 +62,14 @@ Before recording a new operation or dispatch claim, the server verifies the jour
 
 ## What approval and policy protect
 
-Send approval and the access policy constrain an agent that acts through this server's MCP tools. Each send needs a single-use approval bound to its exact content, and the server rechecks grants immediately before writing. The server cannot see who answered the approval form: any program that can act as an MCP client can answer it. Use clients that show the form to you, and do not let agents write or run their own MCP clients against this server.
+Send approval and the access policy constrain an agent that acts through this server's MCP tools. Each send needs a single-use approval bound to its exact content, and the server rechecks grants immediately before writing.
+
+`sendApproval` chooses where you approve sends:
+
+- `"client"` (default): the MCP client shows an approval form. The server cannot see who answered it, so any program that can act as an MCP client can answer it, including one an agent writes. Use clients that show the form to you, and do not let agents write or run their own MCP clients against this server.
+- `"desktop"`: the server opens a native dialog itself (AppleScript on macOS, `zenity` on Linux with a graphical session) and ignores approval forms from clients. The dialog shows the message summary; on macOS, **View full message** opens the complete text, and Linux shows it in full with a review checkbox. Deny is the default button, and the dialog counts as denied after five minutes. If the agent's tool call returns `APPROVAL_PENDING` before you answer, the agent repeats the identical call to collect your decision; each approval sends once. Only one dialog is open at a time. The server refuses to start in desktop mode where no dialog can be shown. Windows is not supported yet.
+
+Desktop approval stops an MCP client from approving its own sends. It does not stop software that can control your desktop. On macOS, keep Accessibility permission away from terminals and apps that agents run in, because that permission lets a program click dialog buttons.
 
 These controls do not contain software that can run commands as your OS user. Such software can read the config file, which holds the Bridge password, and then read, send, move, or delete mail over IMAP and SMTP without this server. The Bridge password is separate from your Proton account password, cannot sign in to Proton's web or account settings, and Bridge accepts it only on the loopback interface. Resetting the account in Bridge revokes it.
 

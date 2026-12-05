@@ -121,3 +121,27 @@ test("missing or invalid config gives repair instructions without disclosing cre
 		return true;
 	});
 });
+
+test("send approval mode persists and rejects unknown channels", async (t) => {
+	const directory = await mkdtemp(
+		join(tmpdir(), "protonmail-config-approval-"),
+	);
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const path = join(directory, "config.json");
+	const config = resolveServerConfig(
+		{ version: 1, bridge: testConfig, sendApproval: "desktop" },
+		path,
+	);
+	await saveServerConfig(config, path);
+	assert.equal((await requireServerConfig(path)).sendApproval, "desktop");
+	assert.equal(
+		resolveServerConfig({ version: 1, bridge: testConfig }, path).sendApproval,
+		undefined,
+	);
+	assert.throws(() =>
+		resolveServerConfig(
+			{ version: 1, bridge: testConfig, sendApproval: "auto" },
+			path,
+		),
+	);
+});

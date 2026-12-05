@@ -11,15 +11,19 @@ import { commitSettings, requirePolicyAccount } from "@/config/settings.js";
 import {
 	readServerConfig,
 	resolveServerConfig,
+	type SendApprovalMode,
 	type ServerConfig,
 } from "@/config/store.js";
+import { platformDialog } from "@/mcp/protocol/desktop-dialog.js";
 import { loadReadPolicy } from "@/policy/store.js";
+import type { ToolName } from "@/policy/tools.js";
 import { readOptionalTextFile } from "@/shared/private-file.js";
 import { configureClients } from "./client.js";
 import { configureConnection, verifyConnection } from "./connection.js";
 import type { BridgeMailboxes } from "./mailboxes.js";
 import { configurePermissions, permissionReview } from "./permissions.js";
 import {
+	answer,
 	confirm,
 	section as heading,
 	requireNonBlank,
@@ -86,20 +90,22 @@ export async function runSetupCommand({
 		configPath,
 		section,
 		storage,
+		sendApproval: existing?.sendApproval,
 		bridge: existing?.bridge,
 		verify: dependencies.verifyConnection ?? verifyConnection,
 	});
 	if (!connection) return;
 
-	const { config, mailboxes } = connection;
-	const policyFile = config.storage.policyFile;
+	const { mailboxes } = connection;
+	const policyFile = connection.config.storage.policyFile;
 	const expectedPolicy = await readOptionalTextFile(policyFile);
-	const policy = await choosePolicy(section, config, mailboxes);
+	const policy = await choosePolicy(section, connection.config, mailboxes);
 	if (!policy) return;
+	const config = await chooseSendApproval(section, connection.config, policy);
 
 	heading("Review");
 	prompts.note(
-		settingsReview(policy, configPath, config.storage),
+		settingsReview(policy, configPath, config),
 		"Review before saving",
 	);
 	if (!(await confirm("Save these settings and permissions?", true))) {
@@ -175,10 +181,11 @@ async function connectToBridge(input: {
 	configPath: string;
 	section: SetupSection;
 	storage: Storage;
+	sendApproval: SendApprovalMode | undefined;
 	bridge: BridgeConfig | undefined;
 	verify: typeof verifyConnection;
 }): Promise<VerifiedConnection | null> {
-	const { configPath, section, storage, verify } = input;
+	const { configPath, section, storage, sendApproval, verify } = input;
 	let bridge = input.bridge;
 	if (
 		section !== "permissions" &&
@@ -189,7 +196,7 @@ async function connectToBridge(input: {
 	while (true) {
 		if (!bridge) throw new Error("Bridge credentials are missing.");
 		const config = resolveServerConfig(
-			{ version: 1, bridge, storage },
+			{ version: 1, bridge, storage, sendApproval },
 			resolve(configPath),
 		);
 		try {
@@ -226,13 +233,69 @@ async function choosePolicy(
 	return configurePermissions(account, mailboxes, previous);
 }
 
+const SEND_TOOLS: readonly ToolName[] = [
+	"send_email",
+	"send_draft",
+	"forward_email",
+];
+
+const SEND_APPROVAL_LABELS: Record<SendApprovalMode, string> = {
+	client: "approval form in the MCP client",
+	desktop: "desktop dialog shown by this server",
+};
+
+/**
+ * Client forms can be answered by any program that speaks MCP, including one
+ * an agent writes. The desktop dialog is opened and read by the server itself.
+ */
+async function chooseSendApproval(
+	section: SetupSection,
+	config: ServerConfig,
+	policy: ConfiguredPolicy,
+): Promise<ServerConfig> {
+	const sends = policy.allowedTools.some((tool) => SEND_TOOLS.includes(tool));
+	if (section === "credentials" || !sends) return config;
+	heading("Send approval");
+	const dialog = platformDialog();
+	const sendApproval = await answer(
+		prompts.select<SendApprovalMode>({
+			message: "Where should you approve each email before it is sent?",
+			initialValue: config.sendApproval ?? "client",
+			options: [
+				{
+					value: "client",
+					label: "In the MCP client",
+					hint: "The client shows an approval form. Any MCP client can answer it, including one an agent writes.",
+				},
+				...(typeof dialog === "string"
+					? []
+					: [
+							{
+								value: "desktop" as const,
+								label: "Desktop dialog",
+								hint: "This server opens a native dialog that MCP clients cannot answer. Recommended when agents can run code.",
+							},
+						]),
+			],
+		}),
+	);
+	return { ...config, sendApproval };
+}
+
 function settingsReview(
 	policy: ConfiguredPolicy,
 	configPath: string,
-	storage: Storage,
+	config: ServerConfig,
 ) {
+	const { storage } = config;
+	const sends = policy.allowedTools.some((tool) => SEND_TOOLS.includes(tool));
 	return [
 		permissionReview(policy),
+		...(sends
+			? [
+					`Send approval: ${SEND_APPROVAL_LABELS[config.sendApproval ?? "client"]}`,
+				]
+			: []),
 		"",
 		`Server configuration: ${resolve(configPath)}`,
 		`Policy: ${storage.policyFile}`,

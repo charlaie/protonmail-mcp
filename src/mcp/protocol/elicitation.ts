@@ -75,6 +75,8 @@ type AttachmentApprovalDecision =
 	  };
 
 export type ApprovalController = {
+	/** Where send approval is answered: the MCP client's form, or a native dialog. */
+	sendChannel: "client" | "desktop";
 	requireSendApproval(
 		input: SendApprovalInput,
 		ctx: ServerContext,
@@ -86,7 +88,11 @@ export type ApprovalController = {
 	verifyRequestState: RequestStateCodec<ApprovalState>["verify"];
 };
 
-function sendApprovalMessage({ operationId, message }: SendApprovalInput) {
+/** Every field that approval binds, in the order a reviewer reads them. */
+export function sendApprovalMessage({
+	operationId,
+	message,
+}: SendApprovalInput) {
 	const lines = [
 		"Approve sending this Proton Mail email?",
 		`Operation: ${operationId}`,
@@ -268,6 +274,7 @@ export function createApprovalController(): ApprovalController {
 	}
 
 	return {
+		sendChannel: "client",
 		verifyRequestState: codec.verify,
 		requireSendApproval: (input, ctx) =>
 			requireApproval({ purpose: "send_email", input }, ctx),

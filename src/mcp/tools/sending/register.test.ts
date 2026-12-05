@@ -19,6 +19,8 @@ import { testFile, testImage } from "@/mail/outgoing/media/test-fixtures.js";
 import type { OutgoingMessage } from "@/mail/outgoing/message.js";
 import { createSendService } from "@/mail/sending/service.js";
 import { createTestClient } from "@/mcp/integration/test-client.js";
+import { withDesktopSendApproval } from "@/mcp/protocol/desktop-approval.js";
+import type { DesktopDialog } from "@/mcp/protocol/desktop-dialog.js";
 import { createApprovalController } from "@/mcp/protocol/elicitation.js";
 import { createServer } from "@/mcp/server.js";
 import { createDraftStore } from "@/operations/sqlite/drafts.js";
@@ -47,6 +49,7 @@ async function fixture(
 		changedForwardDuringLegacyApproval?: boolean;
 		sourceChangedAfterVerifiedApproval?: boolean;
 		capabilities?: ClientCapabilities;
+		desktopDialog?: DesktopDialog;
 	} = {},
 ) {
 	const directory = await mkdtemp(join(tmpdir(), "protonmail-send-mcp-"));
@@ -108,6 +111,12 @@ async function fixture(
 			return decision;
 		},
 	};
+	const serverApproval = options.desktopDialog
+		? withDesktopSendApproval(approval, {
+				dialog: options.desktopDialog,
+				waitMs: 50,
+			})
+		: approval;
 	const factory = () =>
 		createServer({
 			config: testConfig,
@@ -115,7 +124,7 @@ async function fixture(
 			operationsDirectory: directory,
 			imap,
 			sends,
-			approval,
+			approval: serverApproval,
 		});
 	const legacy =
 		options.changedDuringLegacyApproval !== undefined ||
@@ -513,4 +522,71 @@ test("forward source is refetched after the real approval decision succeeds", as
 	assert.ok("error" in result);
 	assert.equal(result.error.code, "DRAFT_CHANGED");
 	assert.equal(client.submissions.length, 0);
+});
+
+test("desktop approval works without client forms and a forged form answer never sends", async (t) => {
+	const shown: string[] = [];
+	let answer: "approved" | "denied" = "denied";
+	const client = await fixture(t, {
+		capabilities: {},
+		desktopDialog: async ({ message }) => {
+			shown.push(message);
+			return { kind: answer };
+		},
+	});
+	const { result: listed } = await client.request("tools/list", {});
+	assert.match(
+		JSON.stringify(listed),
+		/Approval appears as a dialog on the user's desktop/,
+	);
+	const args = {
+		operationId: randomUUID(),
+		to: "recipient@example.com",
+		subject: "Desktop",
+		text: "Approved on the desktop",
+	};
+	const forged = await client.callTool("send_email", args, {
+		inputResponses: acceptedResponse,
+	});
+	assert.ok(isSpecType.CallToolResult(forged));
+	assert.equal(forged.isError, true);
+	assert.match(JSON.stringify(forged.structuredContent), /APPROVAL_DENIED/);
+	assert.equal(client.submissions.length, 0);
+	assert.equal(shown.length, 1);
+	assert.match(shown[0] ?? "", /Approved on the desktop/);
+
+	answer = "approved";
+	const sent = sendResult(await client.callTool("send_email", args));
+	assert.ok("outcome" in sent);
+	assert.equal(sent.outcome.status, "accepted");
+	assert.equal(client.submissions.length, 1);
+	const replay = sendResult(await client.callTool("send_email", args));
+	assert.ok("outcome" in replay);
+	assert.equal(
+		shown.length,
+		2,
+		"an accepted operation replays without a dialog",
+	);
+	assert.equal(client.submissions.length, 1);
+});
+
+test("a pending desktop approval survives separate requests and sends once after the user answers", async (t) => {
+	let answer: ((outcome: { kind: "approved" }) => void) | undefined;
+	const client = await fixture(t, {
+		capabilities: {},
+		desktopDialog: () =>
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+	});
+	const args = { ...identity, operationId: randomUUID() };
+	const pending = await client.callTool("send_draft", args);
+	assert.ok(isSpecType.CallToolResult(pending));
+	assert.match(JSON.stringify(pending.structuredContent), /APPROVAL_PENDING/);
+	assert.equal(client.submissions.length, 0);
+	answer?.({ kind: "approved" });
+	const sent = sendResult(await client.callTool("send_draft", args));
+	assert.ok("outcome" in sent);
+	assert.equal(sent.outcome.status, "accepted");
+	assert.equal(client.submissions.length, 1);
 });

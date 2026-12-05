@@ -10,10 +10,15 @@ const StorageSchema = z.strictObject({
 	operationsDirectory: z.string().trim().min(1),
 });
 
+/** `client` asks through MCP form elicitation; `desktop` shows a native dialog. */
+export const SendApprovalModeSchema = z.enum(["client", "desktop"]);
+export type SendApprovalMode = z.infer<typeof SendApprovalModeSchema>;
+
 const ServerConfigSchema = z.strictObject({
 	version: z.literal(1),
 	bridge: ConfigSchema,
 	storage: StorageSchema.optional(),
+	sendApproval: SendApprovalModeSchema.optional(),
 });
 
 /** Relative storage paths resolve beside the configuration file. */

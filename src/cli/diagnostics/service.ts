@@ -2,6 +2,7 @@ import { createImapService, type ImapService } from "@/bridge/imap/service.js";
 import { verifySmtpConnection } from "@/bridge/smtp/submission.js";
 import type { LaunchSpecification } from "@/cli/clients/configuration.js";
 import type { ServerConfig } from "@/config/store.js";
+import { platformDialog } from "@/mcp/protocol/desktop-dialog.js";
 import { createOperationJournal } from "@/operations/journal.js";
 import { readPolicyStatus } from "@/policy/enforcement.js";
 import { loadReadPolicy } from "@/policy/store.js";
@@ -126,13 +127,43 @@ export async function diagnoseServer(
 		"Regenerate the client configuration and verify its absolute executable and config paths.",
 		checkMcp,
 	);
+	results.push(sendApprovalCheck(config));
 	results.push({
 		check: "client compatibility",
 		status: "unverified",
 		message:
-			"In your selected client, confirm that approval forms display complete messages and that attachments are exposed as files. This command cannot verify the app's UI.",
+			config.sendApproval === "desktop"
+				? "In your selected client, confirm that attachment approval forms display and attachments are exposed as files. Sends are approved in a desktop dialog. This command cannot verify the app's UI."
+				: "In your selected client, confirm that approval forms display complete messages and that attachments are exposed as files. This command cannot verify the app's UI.",
 	});
 	return results;
+}
+
+/** Reports where sends are approved; the dialog itself is never shown here. */
+export function sendApprovalCheck(
+	config: Pick<ServerConfig, "sendApproval">,
+	dialog: ReturnType<typeof platformDialog> = platformDialog(),
+): DiagnosticResult {
+	if (config.sendApproval !== "desktop")
+		return {
+			check: "send approval",
+			status: "passed",
+			message:
+				'Sends are approved in MCP client forms. Any MCP client can answer them; set sendApproval to "desktop" if agents can run code.',
+		};
+	if (typeof dialog === "string")
+		return {
+			check: "send approval",
+			status: "failed",
+			message: dialog,
+			fix: 'Run the server in a desktop session or set sendApproval to "client".',
+		};
+	return {
+		check: "send approval",
+		status: "passed",
+		message:
+			"Sends are approved in a desktop dialog opened by the server. The dialog itself was not shown.",
+	};
 }
 
 async function runCheck(
