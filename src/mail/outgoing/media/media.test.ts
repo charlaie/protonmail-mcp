@@ -11,7 +11,12 @@ import {
 import { draftContentHash } from "@/mail/drafts/snapshots.js";
 import { newEmailMessage, sendContentHash } from "@/mail/sending/model.js";
 import { SendEmailSchema } from "@/mail/sending/requests.js";
-import { inlineHtml, parsedMedia, verifyComposedMedia } from "./mime.js";
+import {
+	generatedHtmlText,
+	inlineHtml,
+	parsedMedia,
+	verifyComposedMedia,
+} from "./mime.js";
 import {
 	AttachmentPayloadSchema,
 	fileDigest,
@@ -336,6 +341,34 @@ test("draft attachment parsing preserves declared octet-stream and non-UTF-8 cha
 		params: { name: "legacy.txt", charset: "windows-1252", format: "flowed" },
 	});
 	assert.throws(() => parsedMedia(parsed), /MIME parameters are unsupported/);
+	// Bridge repeats the filename as a Content-Type parameter; a different one is refused.
+	original.headers.set("content-type", {
+		value: "text/plain",
+		params: { filename: "legacy.txt", name: "legacy.txt" },
+	});
+	assert.equal(parsedMedia(parsed)[1]?.file.filename, "legacy.txt");
+	original.headers.set("content-type", {
+		value: "text/plain",
+		params: { filename: "other.txt", name: "legacy.txt" },
+	});
+	assert.throws(() => parsedMedia(parsed), /MIME parameters are unsupported/);
+});
+
+test("text is recovered exactly from generated image HTML when Bridge drops the plain-text part", () => {
+	const parts = outgoingMedia({ inlineImages: [png] });
+	for (const text of ["", "Line < & > \"quoted\" 'single'", "One\nTwo\n\nFour"])
+		assert.equal(generatedHtmlText(inlineHtml(text, parts)), text);
+	assert.equal(
+		generatedHtmlText("<html><body><p>Hi</p></body></html>"),
+		undefined,
+	);
+	assert.equal(
+		generatedHtmlText(
+			inlineHtml("Hi", parts)?.replace("</body>", "<script></script></body>"),
+		),
+		undefined,
+	);
+	assert.equal(generatedHtmlText(false), undefined);
 });
 
 test("JPEG and GIF inline files pass independent format readers, while malformed JPEG segment lengths are refused", async () => {

@@ -17,6 +17,15 @@ type ThreadIdentity = ReturnType<typeof bridgeThreadIdentity> & {
 	messageId?: string;
 };
 
+export function isBridgeInternalId(id: string) {
+	return normalizeThreadId(id)?.endsWith(INTERNAL_DOMAIN) ?? false;
+}
+
+/** Bridge-local aliases are meaningless outside Bridge and must not leave in outgoing headers. */
+export function withoutBridgeInternalIds(ids: string[]) {
+	return ids.filter((id) => !isBridgeInternalId(id));
+}
+
 export function normalizeThreadId(value: string | undefined) {
 	return value?.trim().replace(/^<|>$/g, "");
 }

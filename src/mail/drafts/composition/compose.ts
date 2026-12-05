@@ -9,8 +9,13 @@ import type {
 	CreateDraftInput,
 	EditDraftInput,
 } from "@/mail/drafts/requests.js";
-import { draftContentHash } from "@/mail/drafts/snapshots.js";
 import {
+	type DraftThreading,
+	draftContentHash,
+	draftSubject,
+} from "@/mail/drafts/snapshots.js";
+import {
+	draftBodyText,
 	mediaMailOptions,
 	parsedMedia,
 	verifyComposedMedia,
@@ -28,7 +33,13 @@ export type EditDraftLookupInput = EditDraftInput & { mailbox: string };
 
 export type DraftComposition =
 	| { kind: "create"; input: CreateDraftLookupInput }
-	| { kind: "edit"; input: EditDraftLookupInput; original: ParsedMail };
+	| {
+			kind: "edit";
+			input: EditDraftLookupInput;
+			original: ParsedMail;
+			/** The original's threading; Bridge drops it from saved drafts. */
+			threading: DraftThreading;
+	  };
 
 function draftSender(config: BridgeConfig, composition: DraftComposition) {
 	if (composition.kind === "create")
@@ -36,15 +47,18 @@ function draftSender(config: BridgeConfig, composition: DraftComposition) {
 	return composition.original.from?.text ?? resolveSender(config, undefined);
 }
 
-function threadingHeaders(composition: DraftComposition) {
-	if (composition.kind === "create")
-		return {
-			inReplyTo: composition.input.inReplyTo?.join(" "),
-			references: composition.input.references,
-		};
+function compositionThreading(composition: DraftComposition): DraftThreading {
+	if (composition.kind === "edit") return composition.threading;
 	return {
-		inReplyTo: composition.original.inReplyTo,
-		references: composition.original.references,
+		inReplyTo: composition.input.inReplyTo ?? [],
+		references: composition.input.references ?? [],
+	};
+}
+
+function threadingHeaders({ inReplyTo, references }: DraftThreading) {
+	return {
+		...(inReplyTo.length ? { inReplyTo: inReplyTo.join(" ") } : {}),
+		...(references.length ? { references } : {}),
 	};
 }
 
@@ -77,7 +91,8 @@ export async function composeDraft(
 		composition.kind === "edit" ? composition.original : undefined;
 	const messageId = `<draft-${input.operationId}@protonmail-mcp.local>`;
 	const media = draftMedia(composition);
-	const text = input.text ?? original?.text ?? "";
+	const text = input.text ?? (original ? draftBodyText(original) : "");
+	const threading = compositionThreading(composition);
 
 	const transport = nodemailer.createTransport({
 		streamTransport: true,
@@ -90,10 +105,10 @@ export async function composeDraft(
 			to: input.to ?? parsedAddressText(original?.to),
 			cc: input.cc ?? parsedAddressText(original?.cc),
 			bcc: input.bcc ?? parsedAddressText(original?.bcc),
-			subject: input.subject ?? original?.subject ?? "",
+			subject: input.subject ?? (original ? draftSubject(original) : ""),
 			...mediaMailOptions(text, media),
 			messageId,
-			...threadingHeaders(composition),
+			...threadingHeaders(threading),
 			replyTo: original?.replyTo?.text,
 		});
 		if (!Buffer.isBuffer(info.message))
@@ -105,6 +120,7 @@ export async function composeDraft(
 			content: info.message,
 			messageId,
 			media: mediaManifest(media),
+			threading,
 			contentHash: draftContentHash(parsed),
 		};
 	} finally {

@@ -90,7 +90,19 @@ export class FakeImap extends EventEmitter implements ImapClient {
 
 	connectFailure = false;
 	searchFailure = false;
-	deleteFailure: "none" | "false" | "throw" | "event" = "none";
+	/**
+	 * "expunge_once": the first deletion leaves the message flagged \\Deleted and
+	 * reports failure. "false_after_expunge": removes the message, then reports failure.
+	 */
+	deleteFailure:
+		| "none"
+		| "false"
+		| "throw"
+		| "event"
+		| "expunge_once"
+		| "false_after_expunge" = "none";
+	/** Transforms APPENDed content as the server stores it, e.g. bridgeSavedDraft. */
+	rewriteAppend?: (content: Buffer) => Promise<Buffer>;
 
 	closed = false;
 	loggedOut = false;
@@ -221,7 +233,10 @@ export class FakeImap extends EventEmitter implements ImapClient {
 		this.appends.push({ content, flags });
 		const uid = 98 + this.appends.length;
 		const saved = fixtureMessage(uid);
-		saved.source = Buffer.isBuffer(content) ? content : Buffer.from(content);
+		const appended = Buffer.isBuffer(content) ? content : Buffer.from(content);
+		saved.source = this.rewriteAppend
+			? await this.rewriteAppend(appended)
+			: appended;
 		saved.size = saved.source.length;
 		saved.headers = Buffer.from(
 			saved.source.toString().split("\r\n\r\n")[0] ?? "",
@@ -247,12 +262,17 @@ export class FakeImap extends EventEmitter implements ImapClient {
 		if (this.deleteFailure === "false") return false;
 
 		const removed = uidsFromRange(range);
+		if (this.deleteFailure === "expunge_once") {
+			this.deleteFailure = "none";
+			for (const uid of removed) this.findMessage(uid)?.flags?.add("\\Deleted");
+			return false;
+		}
 		this.setCurrentMessages(
 			this.currentMessages().filter(
 				(message) => !removed.includes(message.uid),
 			),
 		);
-		return true;
+		return this.deleteFailure !== "false_after_expunge";
 	}
 
 	async messageFlagsAdd(

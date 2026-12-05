@@ -7,6 +7,11 @@ const DraftSourceSchema = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("create") }),
 	GetMessageSchema.extend({ kind: z.literal("edit"), revision: z.string() }),
 ]);
+const DraftThreadingSchema = z.object({
+	inReplyTo: z.array(z.string()),
+	references: z.array(z.string()),
+});
+
 export const DraftOperationSchema = z.object({
 	draftId: z.uuid(),
 	operationId: OperationIdSchema,
@@ -15,6 +20,8 @@ export const DraftOperationSchema = z.object({
 	mailbox: z.string(),
 	contentHash: z.string(),
 	media: z.array(MediaMetadataSchema),
+	/** Bridge drops threading from saved drafts, so the journal is its record. */
+	threading: DraftThreadingSchema.optional(),
 	source: DraftSourceSchema,
 	createdAt: z.iso.datetime(),
 	updatedAt: z.iso.datetime(),

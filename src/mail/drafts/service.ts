@@ -17,6 +17,7 @@ import {
 	type EditDraftLookupInput,
 } from "@/mail/drafts/composition/compose.js";
 import type { GetMessageInput } from "@/mail/identity.js";
+import { draftBodyText } from "@/mail/outgoing/media/mime.js";
 import { mediaManifest } from "@/mail/outgoing/media/model.js";
 import { operationLookup } from "@/operations/identity.js";
 import {
@@ -33,7 +34,10 @@ import {
 	type GetDraftInput,
 } from "./requests.js";
 import {
+	type DraftThreading,
 	draftContentHash,
+	draftSubject,
+	draftThreading,
 	type InspectedDraft,
 	inspectDraft,
 	readDraftSnapshot,
@@ -62,13 +66,16 @@ function matchesRecordedContent(original: ParsedMail, record: DraftRecord) {
 	);
 }
 
-async function inspectDraftIfPresent(
+/** Cleanup reads a draft that may already be gone or left flagged by a failed EXPUNGE. */
+async function inspectDraftForCleanup(
 	client: ImapClient,
 	identity: GetMessageInput,
 	accepts: MessageFilter,
 ) {
 	try {
-		return await inspectDraft(client, identity, accepts);
+		return await inspectDraft(client, identity, accepts, {
+			allowPendingDeletion: true,
+		});
 	} catch (error) {
 		if (error instanceof MailError && error.code === "NOT_FOUND")
 			return undefined;
@@ -97,15 +104,23 @@ async function inspectEditTarget(
 	return inspected;
 }
 
+type RecordedThreading = (
+	messageId: string | undefined,
+) => Promise<DraftThreading | undefined>;
+
 async function prepareComposition(
 	client: ImapClient,
 	input: DraftLookupInput,
 	accepts: MessageFilter,
+	recordedThreading: RecordedThreading,
 ): Promise<{ composition: DraftComposition; inspected?: InspectedDraft }> {
 	if (!isEdit(input)) return { composition: { kind: "create", input } };
 	const inspected = await inspectEditTarget(client, input, accepts);
+	const { original } = inspected;
+	const threading =
+		(await recordedThreading(original.messageId)) ?? draftThreading(original);
 	return {
-		composition: { kind: "edit", input, original: inspected.original },
+		composition: { kind: "edit", input, original, threading },
 		inspected,
 	};
 }
@@ -133,6 +148,7 @@ function draftRecord(
 		messageId: composed.messageId,
 		contentHash: composed.contentHash,
 		media: composed.media,
+		threading: composed.threading,
 		mailbox: input.mailbox,
 		source: draftSource(input),
 		createdAt: now,
@@ -175,6 +191,22 @@ async function appendAndVerify(
 	}
 }
 
+const DELETE_ATTEMPTS = 2;
+
+/**
+ * Bridge can fail a UID EXPUNGE after STORE \\Deleted succeeded, or report a
+ * failure for an expunge it completed. A false result is checked against the
+ * mailbox and retried once; UIDPLUS limits each EXPUNGE to this UID.
+ */
+async function deleteConfirmed(client: ImapClient, uid: number) {
+	for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt++) {
+		if (await client.messageDelete(uid, { uid: true })) return true;
+		const remaining = await client.fetchOne(uid, { uid: true }, { uid: true });
+		if (!remaining) return true;
+	}
+	return false;
+}
+
 async function deleteReplacedOriginal(
 	client: ImapClient,
 	source: EditSource,
@@ -199,7 +231,7 @@ async function deleteReplacedOriginal(
 			"reconcile",
 		);
 
-	const current = await inspectDraftIfPresent(client, source, accepts);
+	const current = await inspectDraftForCleanup(client, source, accepts);
 	if (!current) return;
 	if (current.fingerprint !== source.revision)
 		throw new MailError(
@@ -209,7 +241,7 @@ async function deleteReplacedOriginal(
 		);
 
 	await authorize(source.mailbox, [target.summary, current.summary]);
-	if (!(await client.messageDelete(source.uid, { uid: true })))
+	if (!(await deleteConfirmed(client, source.uid)))
 		throw new MailError(
 			"OPERATION_FAILED",
 			"Original draft deletion was not confirmed.",
@@ -224,7 +256,7 @@ async function deleteSnapshotIfUnchanged(
 	accepts: MessageFilter,
 	authorize: MailWriteAuthorization,
 ): Promise<SnapshotDeletion> {
-	const current = await inspectDraftIfPresent(client, input, accepts);
+	const current = await inspectDraftForCleanup(client, input, accepts);
 	if (!current) return { status: "deleted" };
 	if (current.fingerprint !== fingerprint)
 		return {
@@ -240,7 +272,7 @@ async function deleteSnapshotIfUnchanged(
 		};
 
 	await authorize(input.mailbox, [current.summary]);
-	if (!(await client.messageDelete(input.uid, { uid: true })))
+	if (!(await deleteConfirmed(client, input.uid)))
 		throw new MailError(
 			"OPERATION_FAILED",
 			"Draft deletion was not confirmed.",
@@ -279,6 +311,9 @@ export function createDraftService(
 	run: ImapSession,
 	store: DraftStore = createDraftStore(config.user),
 ) {
+	const recordedThreading: RecordedThreading = async (messageId) =>
+		messageId === undefined ? undefined : store.threading(messageId);
+
 	const { get, existing } = operationLookup((id) => store.get(id), {
 		notFound: "Draft operation was not found for this account.",
 		conflict:
@@ -326,6 +361,7 @@ export function createDraftService(
 			client,
 			input,
 			accepts,
+			recordedThreading,
 		);
 		const composed = await composeDraft(config, composition);
 
@@ -423,8 +459,8 @@ export function createDraftService(
 				to: parsedAddressEmails(original.to),
 				cc: parsedAddressEmails(original.cc),
 				bcc: parsedAddressEmails(original.bcc),
-				subject: original.subject ?? "",
-				text: original.text ?? "",
+				subject: draftSubject(original),
+				text: draftBodyText(original),
 				media: mediaManifest(media),
 			};
 		});
@@ -476,7 +512,9 @@ export function createDraftService(
 		resolveReference,
 		read,
 		snapshot: (input: GetMessageInput, accepts: MessageFilter) =>
-			run((client) => readDraftSnapshot(client, config, input, accepts)),
+			run((client) =>
+				readDraftSnapshot(client, config, input, accepts, recordedThreading),
+			),
 		deleteSnapshot: (
 			input: GetMessageInput,
 			fingerprint: string,

@@ -9,40 +9,73 @@ import {
 import {
 	messageSummary,
 	parsedAddressEmails,
-	parsedAddressText,
 	parsedMessageSummary,
 	parseMessageSource,
 } from "@/bridge/imap/serializers.js";
 import type { ImapClient } from "@/bridge/imap/session.js";
+import { withoutBridgeInternalIds } from "@/bridge/imap/threads/identity.js";
 import type { GetMessageInput } from "@/mail/identity.js";
 import { withinMessageReadLimit } from "@/mail/message.js";
-import { parsedMedia } from "@/mail/outgoing/media/mime.js";
+import { draftBodyText, parsedMedia } from "@/mail/outgoing/media/mime.js";
 import { mediaManifest } from "@/mail/outgoing/media/model.js";
 import { OutgoingMessageSchema } from "@/mail/outgoing/message.js";
 import { hashContent } from "@/shared/content-hash.js";
 import { MailError } from "@/shared/mail-error.js";
 
+// Bridge serves a draft saved without a subject under this placeholder.
+const BRIDGE_EMPTY_SUBJECT = "(No Subject)";
+
+export function draftSubject(original: ParsedMail) {
+	const subject = original.subject ?? "";
+	return subject === BRIDGE_EMPTY_SUBJECT ? "" : subject;
+}
+
+/** Threading as stored in the draft, without the self-reference Bridge substitutes. */
+export function draftThreading(original: ParsedMail) {
+	return {
+		inReplyTo: withoutBridgeInternalIds(parseMessageIds(original.inReplyTo)),
+		references: withoutBridgeInternalIds(parseMessageIds(original.references)),
+	};
+}
+
+function comparableText(text: string) {
+	return text.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+}
+
+/**
+ * Identifies draft content across Bridge's APPEND rewrites, which add a sender
+ * display name, replace an empty subject, drop Reply-To, In-Reply-To and the
+ * text alternative of image drafts, substitute References, append a final line
+ * break, and drop attachment charsets. Exact bytes are still bound by the
+ * revision fingerprint and each file's SHA-256.
+ */
 export function draftContentHash(original: ParsedMail) {
-	const media = parsedMedia(original);
+	const media = mediaManifest(parsedMedia(original)).map(
+		({ charset: _charset, ...file }) => file,
+	);
 	return hashContent({
-		media: mediaManifest(media),
+		version: 2,
+		media,
 		messageId: original.messageId,
-		from: parsedAddressText(original.from),
-		to: parsedAddressText(original.to),
-		cc: parsedAddressText(original.cc),
-		bcc: parsedAddressText(original.bcc),
-		replyTo: parsedAddressText(original.replyTo),
-		subject: original.subject ?? "",
-		text: original.text ?? "",
-		inReplyTo: parseMessageIds(original.inReplyTo),
-		references: parseMessageIds(original.references),
+		from: parsedAddressEmails(original.from),
+		to: parsedAddressEmails(original.to),
+		cc: parsedAddressEmails(original.cc),
+		bcc: parsedAddressEmails(original.bcc),
+		subject: draftSubject(original),
+		text: comparableText(draftBodyText(original)),
 	});
 }
+
+type InspectOptions = {
+	/** Cleanup may finish deleting a draft whose earlier EXPUNGE failed. */
+	allowPendingDeletion?: boolean;
+};
 
 async function fetchDraftSummary(
 	client: ImapClient,
 	input: GetMessageInput,
 	accepts: MessageFilter,
+	options: InspectOptions,
 ) {
 	const mailbox = await client.mailboxOpen(input.mailbox);
 	checkUidValidity(input.uidValidity, mailbox.uidValidity);
@@ -64,7 +97,7 @@ async function fetchDraftSummary(
 	if (
 		!withinMessageReadLimit(summary.size) ||
 		!summary.flags?.has("\\Draft") ||
-		summary.flags.has("\\Deleted")
+		(summary.flags.has("\\Deleted") && !options.allowPendingDeletion)
 	)
 		throw new MailError(
 			"UNSUPPORTED_CONTENT",
@@ -122,8 +155,9 @@ export async function inspectDraft(
 	client: ImapClient,
 	input: GetMessageInput,
 	accepts: MessageFilter,
+	options: InspectOptions = {},
 ) {
-	const summary = await fetchDraftSummary(client, input, accepts);
+	const summary = await fetchDraftSummary(client, input, accepts, options);
 	const source = await fetchDraftSource(client, input.uid);
 	const original = await parseMessageSource(source);
 	const media = draftMedia(original);
@@ -164,11 +198,16 @@ function requireOwnSender(config: BridgeConfig, original: ParsedMail) {
 		);
 }
 
+export type DraftThreading = ReturnType<typeof draftThreading>;
+
 export async function readDraftSnapshot(
 	client: ImapClient,
 	config: BridgeConfig,
 	input: GetMessageInput,
 	accepts: MessageFilter,
+	recordedThreading: (
+		messageId: string | undefined,
+	) => Promise<DraftThreading | undefined> = async () => undefined,
 ) {
 	const { original, fingerprint, media, summary } = await inspectDraft(
 		client,
@@ -176,17 +215,19 @@ export async function readDraftSnapshot(
 		accepts,
 	);
 	requireOwnSender(config, original);
+	// Bridge discards a saved draft's threading; this server's journal keeps it.
+	const threading =
+		(await recordedThreading(original.messageId)) ?? draftThreading(original);
 
 	const message = OutgoingMessageSchema.safeParse({
 		from: original.from?.text,
 		to: parsedAddressEmails(original.to),
 		cc: parsedAddressEmails(original.cc),
 		bcc: parsedAddressEmails(original.bcc),
-		subject: original.subject ?? "",
-		text: original.text ?? "",
+		subject: draftSubject(original),
+		text: draftBodyText(original),
 		media,
-		inReplyTo: parseMessageIds(original.inReplyTo),
-		references: parseMessageIds(original.references),
+		...threading,
 		replyTo: original.replyTo?.text,
 	});
 	if (!message.success)

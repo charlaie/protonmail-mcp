@@ -14,7 +14,7 @@ import {
 	resolveDraftIdentity,
 } from "./draft-identities.js";
 import { assertMessageMutable, messageIdentityKey } from "./message-claims.js";
-import { isRecordedReplay, operationRecords } from "./records.js";
+import { isRecordedReplay, operationRecords, selectRecord } from "./records.js";
 
 type DraftClaim = Omit<DraftOperation, "draftId">;
 
@@ -157,6 +157,18 @@ export function createDraftJournal({
 
 		resolve: (draftId: string) =>
 			use((db) => resolveDraftIdentity(db, draftId)),
+
+		/** Threading this server recorded for a draft it appended with this Message-ID. */
+		threading: (messageId: string) =>
+			use(
+				(db) =>
+					selectRecord(
+						db,
+						DraftOperationSchema,
+						"SELECT record FROM drafts WHERE message_id = ?",
+						messageId,
+					)?.threading,
+			),
 
 		list: (limit: number, offset: number) =>
 			use((db) => draftRecords.listUnresolved(db, limit, offset)),

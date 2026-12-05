@@ -4,6 +4,7 @@ import {
 	parseMessageIds,
 	type readMessage,
 } from "@/bridge/imap/reading/messages.js";
+import { withoutBridgeInternalIds } from "@/bridge/imap/threads/identity.js";
 import type { CreateReplyDraftSchema } from "@/mail/drafts/requests.js";
 import { outgoingMedia } from "@/mail/outgoing/media/model.js";
 import { OutgoingMessageSchema } from "@/mail/outgoing/message.js";
@@ -63,9 +64,13 @@ function replySender(
 	return resolveSender(config, requested ?? addressedOwn);
 }
 
+// Bridge lists a message's own internal alias in References; it means nothing to recipients.
 function inheritedReferences(original: Message) {
-	if (original.headers.references.length) return original.headers.references;
-	const inReplyTo = parseMessageIds(original.headers.inReplyTo);
+	const references = withoutBridgeInternalIds(original.headers.references);
+	if (references.length) return references;
+	const inReplyTo = withoutBridgeInternalIds(
+		parseMessageIds(original.headers.inReplyTo),
+	);
 	return inReplyTo.length === 1 ? inReplyTo : [];
 }
 

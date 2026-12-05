@@ -34,10 +34,29 @@ const ContentTypeHeaderSchema = z.object({
 
 type ContentTypeHeader = z.infer<typeof ContentTypeHeaderSchema>;
 
+const HTML_ENTITY_VALUES = new Map(
+	Object.entries(HTML_ENTITIES).map(([character, entity]) => [
+		entity,
+		character,
+	]),
+);
+
+// Matches only the body inlineHtml generates; escaped text cannot contain "<" except as <br>.
+const GENERATED_HTML =
+	/^<html><body><p>((?:[^<]|<br>)*)<\/p>((?:<p><img src="cid:[^"<>]+" alt="[^"<>]*"><\/p>)+)<\/body><\/html>$/;
+const GENERATED_IMAGE = /<p><img src="cid:([^"<>]+)" alt="([^"<>]*)"><\/p>/g;
+
 function escapeHtml(value: string) {
 	return value.replace(
 		/[&<>"']/g,
 		(character) => HTML_ENTITIES[character] ?? character,
+	);
+}
+
+function unescapeHtml(value: string) {
+	return value.replace(
+		/&(?:amp|lt|gt|quot|#39);/g,
+		(entity) => HTML_ENTITY_VALUES.get(entity) ?? entity,
 	);
 }
 
@@ -63,6 +82,35 @@ export function inlineHtml(text: string, parts: OutgoingPart[]) {
 	);
 	const imagesHtml = images.map(imageParagraph).join("");
 	return `<html><body><p>${textHtml}</p>${imagesHtml}</body></html>`;
+}
+
+function generatedHtml(html: ParsedMail["html"]) {
+	if (typeof html !== "string") return undefined;
+	return normalizeLineEndings(html).trim().match(GENERATED_HTML) ?? undefined;
+}
+
+/**
+ * Bridge stores image drafts as HTML only, dropping the plain-text alternative.
+ * Recovers the text from the body inlineHtml generated; other HTML yields undefined.
+ */
+export function generatedHtmlText(html: ParsedMail["html"]) {
+	const match = generatedHtml(html);
+	if (!match) return undefined;
+	return unescapeHtml((match[1] ?? "").replace(/<br>/g, "\n"));
+}
+
+function generatedImageAlts(html: ParsedMail["html"]) {
+	const images = generatedHtml(html)?.[2] ?? "";
+	const alts = new Map<string, string>();
+	for (const [, cid, alt] of images.matchAll(GENERATED_IMAGE))
+		if (cid !== undefined) alts.set(cid, unescapeHtml(alt ?? ""));
+	return alts;
+}
+
+/** The draft's text body, including drafts Bridge reduced to generated HTML. */
+export function draftBodyText(original: ParsedMail) {
+	if (typeof original.text === "string") return original.text;
+	return generatedHtmlText(original.html) ?? "";
 }
 
 function mimeContentType(file: AttachmentPayload) {
@@ -122,8 +170,12 @@ function contentTypeHeader(
 			"Attachment Content-Type header is ambiguous or unsupported.",
 		);
 
-	const hasUnsupportedParameter = Object.keys(header.data.params).some(
-		(key) => key !== "name" && key !== "charset",
+	// Bridge repeats the filename as a Content-Type parameter on saved drafts.
+	const hasUnsupportedParameter = Object.entries(header.data.params).some(
+		([key, value]) =>
+			key !== "name" &&
+			key !== "charset" &&
+			!(key === "filename" && value === attachment.filename),
 	);
 	if (hasUnsupportedParameter)
 		throw unsupportedContent(
@@ -144,8 +196,11 @@ function parsedFile(attachment: Attachment) {
 	};
 }
 
-function inlineAlt(attachment: Attachment) {
+function inlineAlt(attachment: Attachment, htmlAlts: Map<string, string>) {
 	const encodedAlt = attachment.headers.get(INLINE_ALT_HEADER.toLowerCase());
+	// Bridge drops custom part headers; the generated HTML still carries the alt.
+	const htmlAlt = attachment.cid ? htmlAlts.get(attachment.cid) : undefined;
+	if (encodedAlt === undefined && htmlAlt !== undefined) return htmlAlt;
 	if (typeof encodedAlt !== "string")
 		throw unsupportedContent(
 			"Inline image metadata is unsupported. Edit this draft in Proton Mail.",
@@ -178,7 +233,7 @@ function requireGeneratedHtml(original: ParsedMail, parts: OutgoingPart[]) {
 		typeof original.html === "string"
 			? normalizeLineEndings(original.html).trim()
 			: undefined;
-	if (originalHtml !== inlineHtml(original.text ?? "", parts))
+	if (originalHtml !== inlineHtml(draftBodyText(original), parts))
 		throw unsupportedContent(
 			"Arbitrary HTML drafts are unsupported. Edit this draft in Proton Mail.",
 		);
@@ -187,10 +242,11 @@ function requireGeneratedHtml(original: ParsedMail, parts: OutgoingPart[]) {
 export function parsedMedia(original: ParsedMail): OutgoingPart[] {
 	const attachments: AttachmentPayload[] = [];
 	const inlineImages: InlineImagePayload[] = [];
+	const htmlAlts = generatedImageAlts(original.html);
 	for (const attachment of original.attachments) {
 		const file = parsedFile(attachment);
 		if (isInlineAttachment(attachment)) {
-			const alt = inlineAlt(attachment);
+			const alt = inlineAlt(attachment, htmlAlts);
 			inlineImages.push(InlineImagePayloadSchema.parse({ ...file, alt }));
 		} else {
 			attachments.push(AttachmentPayloadSchema.parse(file));

@@ -107,3 +107,24 @@ test("reply-all expands To and Cc groups, excludes own aliases inside groups, an
 	]);
 	assert.equal(draft.bcc, undefined);
 });
+
+test("reply threading drops the internal alias Bridge lists in a message's References", async () => {
+	const client = new FakeImap();
+	const source = fixtureMessage(1);
+	source.source = Buffer.from(
+		"From: author@example.com\r\nTo: bridge@example.com\r\nSubject: Order\r\nMessage-ID: <parent@example.com>\r\nReferences: <parentAlias123==@protonmail.internalid>\r\nX-Pm-Internal-Id: parentAlias123==\r\n\r\nBody",
+	);
+	client.mailboxes.set("INBOX", [source]);
+	const input = CreateReplyDraftSchema.parse({
+		operationId: randomUUID(),
+		mailbox: "INBOX",
+		uid: 1,
+		uidValidity: "7",
+		text: "Reply",
+	});
+	const read = await readMessage(client, input, () => true);
+	if (read.kind !== "found") throw new Error("Fixture message missing.");
+	const draft = composeReplyDraft(testConfig, read.value, input, "Drafts");
+	assert.deepEqual(draft.inReplyTo, ["<parent@example.com>"]);
+	assert.deepEqual(draft.references, ["<parent@example.com>"]);
+});
