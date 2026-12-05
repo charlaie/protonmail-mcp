@@ -43,7 +43,20 @@ async function mailboxesWithReadPolicy(
 			policy !== null &&
 			selectable &&
 			canReadMailbox(policy, mailbox.path);
-		return { ...mailbox, selectable, policyStatus, allowedByReadPolicy };
+		const writes = allowedByReadPolicy ? policy?.inboxWrites : undefined;
+		const allowedInboxActions =
+			writes?.mode === "enabled" &&
+			mailbox.specialUse !== "\\Drafts" &&
+			writes.mailboxes.includes(mailbox.path)
+				? writes.actions
+				: [];
+		return {
+			...mailbox,
+			selectable,
+			policyStatus,
+			allowedByReadPolicy,
+			allowedInboxActions,
+		};
 	});
 }
 
@@ -61,7 +74,7 @@ export function registerReadTools(input: {
 		{
 			title: "List mailboxes",
 			description:
-				"List Proton Bridge mailboxes and exact paths, 20 per page by default (limit up to 100). Continue with offset=nextOffset until null; pages reflect the current list. selectable indicates whether the path holds messages. allowedByReadPolicy indicates mailbox access for this account; sender restrictions may still apply. policyStatus explains missing or mismatched policy and requires setup when it is not ok.",
+				"List Proton Bridge mailboxes and exact paths, 20 per page by default (limit up to 100). Continue with offset=nextOffset until null; pages reflect the current list. selectable indicates whether the path holds messages. allowedByReadPolicy indicates mailbox access for this account; sender restrictions may still apply. allowedInboxActions lists the manage_message actions policy grants on messages in that mailbox; get_inbox_capabilities adds server support and destinations. policyStatus explains missing or mismatched policy and requires setup when it is not ok.",
 			inputSchema: ListPageSchema,
 			outputSchema: MailboxesOutputSchema,
 			annotations: READ_ONLY_TOOL,
@@ -86,7 +99,7 @@ export function registerReadTools(input: {
 		{
 			title: "Search messages",
 			description:
-				"Search allowed Proton Bridge mailboxes. Returns newest allowed messages by received date with descending UID ties, 10 per page by default. The messages array is capped at 64 KiB, so pages may contain fewer results than requested. Summary address lists are capped at 20 entries; omitted reports left-out counts. projection=ids returns complete mailbox/UID/UIDVALIDITY references only. Sender policy applies to both projections. Follow nextCursor with identical arguments to continue; null ends the search. Cursors expire after 15 minutes and reset on restart or policy change; omit cursor to restart. New arrivals after the first page are excluded, deletions disappear. Bodies and attachments are omitted. Run protonmail-mcp setup to configure access.",
+				"Search allowed Proton Bridge mailboxes. Returns newest allowed messages by received date with descending UID ties, 10 per page by default. The messages array is capped at 64 KiB, so pages may contain fewer results than requested. Summary address lists are capped at 20 entries; omitted reports left-out counts. projection=ids returns complete mailbox/UID/UIDVALIDITY references only. Sender policy applies to both projections. Follow nextCursor with identical arguments to continue; null ends the search. Cursors expire after 15 minutes and reset on restart or policy change; omit cursor to restart. New arrivals after the first page are excluded, deletions disappear. Bodies and attachments are omitted. Text filters match literal substrings, so a topic word the sender never used finds nothing; when a topic search is empty, search by from and a date range instead and classify the candidates with batch_get_messages. Run protonmail-mcp setup to configure access.",
 			inputSchema: SearchMessagesSchema,
 			outputSchema: SearchOutputSchema,
 			annotations: READ_ONLY_TOOL,
@@ -103,19 +116,20 @@ export function registerReadTools(input: {
 		{
 			title: "Get message",
 			description:
-				"Read an allowed message by mailbox, UID, and UIDVALIDITY from search_messages. UIDVALIDITY detects mailbox resets. Returns a plain-text body page, converting HTML-only messages: 4,000 characters by default, at most 16,000 with textLimit. Follow textPage.nextOffset as textOffset with the same identity until null. Each page rechecks access. Address lists are capped at 20 entries and references keep the 10 newest IDs; omitted reports left-out counts. Attachment contents are omitted. Messages over 10 MiB must be read in Proton Mail.",
+				"Read an allowed message by mailbox, UID, and UIDVALIDITY from search_messages. UIDVALIDITY detects mailbox resets. Returns mailbox, uid and uidValidity for follow-up tools and a plain-text body page, converting HTML-only messages: 4,000 characters by default, at most 16,000 with textLimit. Follow textPage.nextOffset as textOffset with the same identity until null. Each page rechecks access. Address lists are capped at 20 entries and references keep the 10 newest IDs; omitted reports left-out counts. Attachment contents are omitted. Messages over 10 MiB must be read in Proton Mail.",
 			inputSchema: ReadMessageSchema,
 			outputSchema: GetMessageOutputSchema,
 			annotations: READ_ONLY_TOOL,
 		},
 		async (identity) => {
 			const mail = await mailAccess();
-			return jsonResponse(
-				messageView(
+			return jsonResponse({
+				mailbox: identity.mailbox,
+				...messageView(
 					await mail.getMessage(identity, { reuseContent: true }),
 					identity,
 				),
-			);
+			});
 		},
 	);
 

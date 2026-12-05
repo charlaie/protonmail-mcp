@@ -288,6 +288,11 @@ test("body paging handles empty text, explicit page sizes, and access changes be
 	assert.ok(isSpecType.CallToolResult(emptyResult));
 	const empty = GetMessageOutputSchema.parse(emptyResult.structuredContent);
 	assert.ok(!("status" in empty));
+	assert.deepEqual(
+		{ mailbox: empty.mailbox, uid: empty.uid, uidValidity: empty.uidValidity },
+		{ ...identity, uid: 1 },
+		"reads return a complete reference for follow-up tools",
+	);
 	assert.equal(empty.text, "");
 	assert.deepEqual(empty.textPage, {
 		offset: 0,
@@ -540,4 +545,41 @@ test("mailbox lists paginate exact paths", async (t) => {
 		offset = result.nextOffset;
 	} while (offset < 45);
 	assert.deepEqual(paths, [...fake.mailboxes.keys()].sort());
+});
+
+test("mailbox lists show which inbox actions policy grants in each readable mailbox", async (t) => {
+	const { client, fake, policy, policyFile } = await fixture(t, [
+		"list_mailboxes",
+	]);
+	fake.mailboxes.set("Archive", []);
+	fake.mailboxes.set("Drafts", []);
+	fake.mailboxes.set("Folders/Private", []);
+	await saveReadPolicy(
+		{
+			...policy,
+			allowedMailboxes: ["INBOX", "Archive", "Drafts"],
+			inboxWrites: {
+				mode: "enabled",
+				actions: ["archive", "star"],
+				mailboxes: ["INBOX", "Archive", "Drafts"],
+			},
+		},
+		policyFile,
+	);
+	const response = await client.callTool("list_mailboxes", {});
+	assert.ok(isSpecType.CallToolResult(response));
+	const result = MailboxesOutputSchema.parse(response.structuredContent);
+	assert.ok("mailboxes" in result);
+	const actions = Object.fromEntries(
+		result.mailboxes.map((mailbox) => [
+			mailbox.path,
+			mailbox.allowedInboxActions,
+		]),
+	);
+	assert.deepEqual(actions, {
+		Archive: ["archive", "star"],
+		Drafts: [],
+		"Folders/Private": [],
+		INBOX: ["archive", "star"],
+	});
 });

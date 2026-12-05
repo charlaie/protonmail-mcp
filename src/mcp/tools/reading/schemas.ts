@@ -1,13 +1,15 @@
 import { z } from "zod";
 import { SearchPageSchema } from "@/bridge/imap/reading/pagination.js";
+import { InboxActionNameSchema } from "@/mail/inbox/model.js";
 import { MessageSummarySchema } from "@/mail/message.js";
 import { BatchReadSchema } from "@/mail/reading/batch.js";
 import { NextOffsetSchema } from "@/mail/reading/list-page.js";
 import { MessageViewSchema } from "@/mail/reading/view.js";
 import { ToolErrorSchema } from "@/shared/mail-error.js";
 
+/** The full reference lets follow-up tools reuse a read without search state. */
 export const GetMessageOutputSchema = z.union([
-	MessageViewSchema,
+	MessageViewSchema.extend({ mailbox: z.string() }),
 	ToolErrorSchema,
 ]);
 export const SearchOutputSchema = z.union([
@@ -36,6 +38,7 @@ const MailboxSchema = z.object({
 		.optional(),
 	selectable: z.boolean(),
 	allowedByReadPolicy: z.boolean(),
+	allowedInboxActions: z.array(InboxActionNameSchema),
 	policyStatus: z.enum(["ok", "not_configured", "account_mismatch"]),
 });
 export const MailboxesOutputSchema = z.union([
