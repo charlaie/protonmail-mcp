@@ -62,6 +62,7 @@ const DRAFT_MAILBOX_TOOLS: readonly ToolName[] = [
 	"create_draft",
 	"create_reply_draft",
 	"edit_draft",
+	"delete_draft",
 	"send_draft",
 	"get_draft",
 	"retry_draft_cleanup",

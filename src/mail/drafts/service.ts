@@ -29,6 +29,7 @@ import { safeErrorMessage } from "@/shared/errors.js";
 import { MailError } from "@/shared/mail-error.js";
 import type { DraftOperation } from "./model.js";
 import {
+	type DeleteDraftRequest,
 	draftReference,
 	type EditDraftRequest,
 	type GetDraftInput,
@@ -277,6 +278,45 @@ async function deleteSnapshotIfUnchanged(
 			"OPERATION_FAILED",
 			"Draft deletion was not confirmed.",
 			"reconcile",
+		);
+	return { status: "deleted" };
+}
+
+export type DraftDeletion = { status: "deleted" | "already_absent" };
+
+/**
+ * Deletes a draft only at the revision the agent read. A missing UID is
+ * reported as already absent rather than an error so retries stay safe.
+ */
+async function deleteDraftAtRevision(
+	client: ImapClient,
+	input: GetMessageInput,
+	expectedRevision: string,
+	accepts: MessageFilter,
+	authorize: MailWriteAuthorization,
+	assertMutable: (messageId: string | undefined) => Promise<void>,
+): Promise<DraftDeletion> {
+	const current = await inspectDraftForCleanup(client, input, accepts);
+	if (!current) return { status: "already_absent" };
+	if (current.fingerprint !== expectedRevision)
+		throw new MailError(
+			"DRAFT_CHANGED",
+			"Draft revision changed. Nothing was deleted. Read get_draft again and confirm with the user before deleting.",
+			"refresh_identity",
+		);
+	if (!client.capabilities.has("UIDPLUS"))
+		throw new MailError(
+			"OPERATION_FAILED",
+			"Draft deletion requires UIDPLUS. Delete the draft in Proton Mail.",
+			"never",
+		);
+	await assertMutable(current.original.messageId);
+	await authorize(input.mailbox, [current.summary]);
+	if (!(await deleteConfirmed(client, input.uid)))
+		throw new MailError(
+			"OPERATION_FAILED",
+			"Draft deletion was not confirmed. Retry with the same arguments; an absent draft is reported as already_absent.",
+			"safe",
 		);
 	return { status: "deleted" };
 }
@@ -544,6 +584,29 @@ export function createDraftService(
 				options.authorize,
 			),
 		edit,
+		delete: async (input: {
+			request: DeleteDraftRequest;
+			mailbox: string;
+			accepts: MessageFilter;
+			authorize: MailWriteAuthorization;
+		}) => {
+			const { request, mailbox, accepts, authorize } = input;
+			const identity = await resolveReference(
+				draftReference(request, mailbox),
+				mailbox,
+			);
+			const deletion = await run((client) =>
+				deleteDraftAtRevision(
+					client,
+					identity,
+					request.expectedRevision,
+					accepts,
+					authorize,
+					(messageId) => store.assertMutable(identity, messageId),
+				),
+			);
+			return { ...identity, ...deletion };
+		},
 		reconcile,
 		retryCleanup: async (
 			operationId: string,

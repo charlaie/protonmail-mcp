@@ -6,6 +6,7 @@ import type { DraftOperation } from "@/mail/drafts/model.js";
 import {
 	CreateDraftSchema,
 	CreateReplyDraftSchema,
+	DeleteDraftRequestSchema,
 	DraftLocatorSchema,
 	EditDraftRequestSchema,
 	GetDraftSchema,
@@ -29,6 +30,7 @@ import {
 } from "@/operations/identity.js";
 import { MailError } from "@/shared/mail-error.js";
 import {
+	DeleteDraftOutputSchema,
 	DraftOperationOutputSchema,
 	GetDraftOutputSchema,
 	ListDraftOperationsOutputSchema,
@@ -141,6 +143,22 @@ export function registerDraftTools(input: {
 		async (request) => {
 			const mail = await mailAccess();
 			return draftOperationResponse(await mail.editDraft(request));
+		},
+	);
+
+	server.registerTool(
+		"delete_draft",
+		{
+			title: "Delete draft",
+			inputSchema: DeleteDraftRequestSchema,
+			outputSchema: DeleteDraftOutputSchema,
+			annotations: DESTRUCTIVE_WRITE_TOOL,
+			description:
+				"Permanently delete one readable draft in the configured Drafts mailbox by draftId or UID and UIDVALIDITY, plus expectedRevision from get_draft. Deletes only that exact revision; a changed draft is retained with DRAFT_CHANGED. Drafts held by an attempted send, unresolved edit, or inbox operation are refused. Returns already_absent when the draft is gone, so retries are safe. Only delete drafts the user asked you to discard or that you created for this task.",
+		},
+		async (request) => {
+			const mail = await mailAccess();
+			return jsonResponse(await mail.deleteDraft(request));
 		},
 	);
 

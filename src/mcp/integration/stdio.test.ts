@@ -169,6 +169,7 @@ async function checkStdio(
 			"create_draft",
 			"create_mailbox",
 			"create_reply_draft",
+			"delete_draft",
 			"edit_draft",
 			"forward_email",
 			"get_attachment",

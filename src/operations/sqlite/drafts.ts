@@ -174,6 +174,12 @@ export function createDraftJournal({
 			use((db) => draftRecords.listUnresolved(db, limit, offset)),
 		countUnresolved: () => use(draftRecords.countUnresolved),
 
+		/** Refuses a draft that a send, edit, or inbox operation still holds. */
+		assertMutable: (identity: GetMessageInput, messageId?: string) =>
+			transaction((db) => {
+				assertMessageMutable(db, identity, messageId);
+			}),
+
 		claim: (record: DraftClaim, sourceMessageId?: string) =>
 			transaction((db) => claimDraft(db, record, sourceMessageId)),
 

@@ -35,3 +35,10 @@ export const GetDraftOutputSchema = z.union([
 	}),
 	ToolErrorSchema,
 ]);
+
+export const DeleteDraftOutputSchema = z.union([
+	GetMessageSchema.extend({
+		status: z.enum(["deleted", "already_absent"]),
+	}),
+	ToolErrorSchema,
+]);

@@ -12,6 +12,7 @@ import type { ImapService } from "@/bridge/imap/service.js";
 import type { AttachmentMetadata } from "@/mail/attachments/incoming.js";
 import type { GetAttachmentInput } from "@/mail/attachments/requests.js";
 import type {
+	DeleteDraftRequest,
 	EditDraftRequest,
 	GetDraftInput,
 } from "@/mail/drafts/requests.js";
@@ -238,6 +239,15 @@ export async function createMailAccess(
 		});
 	}
 
+	async function deleteDraft(request: DeleteDraftRequest) {
+		return imap.drafts.delete({
+			request,
+			mailbox: await requireSpecialMailbox("drafts"),
+			accepts,
+			authorize: authorizeMailWrite("delete_draft"),
+		});
+	}
+
 	async function reconcileDraftOperation(operationId: string) {
 		const record = await imap.drafts.get(operationId);
 		requireMailbox(record.mailbox);
@@ -386,6 +396,7 @@ export async function createMailAccess(
 		reconcileInboxOperation,
 		getDraft,
 		editDraft,
+		deleteDraft,
 		reconcileDraftOperation,
 		retryDraftCleanup,
 		getDraftSnapshot,

@@ -22,6 +22,7 @@ import { createReadPolicy } from "@/policy/schema.js";
 import { saveReadPolicy } from "@/policy/store.js";
 import { ToolNameSchema } from "@/policy/tools.js";
 import {
+	DeleteDraftOutputSchema,
 	DraftOperationOutputSchema,
 	GetDraftOutputSchema,
 	ListDraftOperationsOutputSchema,
@@ -281,4 +282,73 @@ test("draft pages reconstruct a long body and reject a changed revision", async 
 	);
 	assert.ok("error" in stale);
 	assert.equal(stale.error.code, "STALE_IDENTITY");
+});
+
+test("delete_draft removes only the read revision and reports retries as already absent", async (t) => {
+	const { callTool, imapClient } = await fixture(t);
+	const created = DraftOperationOutputSchema.parse(
+		await callTool("create_draft", {
+			operationId: randomUUID(),
+			subject: "Discard me",
+		}),
+	);
+	assert.ok("outcome" in created && "identity" in created.outcome);
+	const draft = GetDraftOutputSchema.parse(
+		await callTool("get_draft", created.outcome.identity),
+	);
+	assert.ok("revision" in draft);
+
+	const stale = await callTool("delete_draft", {
+		draftId: draft.draftId,
+		expectedRevision: "0".repeat(64),
+	});
+	assert.match(JSON.stringify(stale), /DRAFT_CHANGED/);
+	assert.equal(imapClient.mailboxes.get("Drafts")?.length, 1);
+
+	const request = { draftId: draft.draftId, expectedRevision: draft.revision };
+	const deleted = DeleteDraftOutputSchema.parse(
+		await callTool("delete_draft", request),
+	);
+	assert.ok("status" in deleted);
+	assert.equal(deleted.status, "deleted");
+	assert.equal(deleted.uid, draft.uid);
+	assert.equal(imapClient.mailboxes.get("Drafts")?.length, 0);
+	const retried = DeleteDraftOutputSchema.parse(
+		await callTool("delete_draft", request),
+	);
+	assert.ok("status" in retried);
+	assert.equal(retried.status, "already_absent");
+});
+
+test("delete_draft refuses an original that an unfinished edit still holds", async (t) => {
+	const { callTool, imapClient } = await fixture(t);
+	const created = DraftOperationOutputSchema.parse(
+		await callTool("create_draft", { operationId: randomUUID(), text: "v1" }),
+	);
+	assert.ok("outcome" in created && "identity" in created.outcome);
+	const original = GetDraftOutputSchema.parse(
+		await callTool("get_draft", created.outcome.identity),
+	);
+	assert.ok("revision" in original);
+	imapClient.deleteFailure = "throw";
+	const edited = DraftOperationOutputSchema.parse(
+		await callTool("edit_draft", {
+			operationId: randomUUID(),
+			uid: original.uid,
+			uidValidity: original.uidValidity,
+			expectedRevision: original.revision,
+			text: "v2",
+		}),
+	);
+	assert.ok("outcome" in edited);
+	assert.equal(edited.outcome.status, "cleanup_failed");
+	imapClient.deleteFailure = "none";
+
+	const refused = await callTool("delete_draft", {
+		uid: original.uid,
+		uidValidity: original.uidValidity,
+		expectedRevision: original.revision,
+	});
+	assert.match(JSON.stringify(refused), /OPERATION_CONFLICT/);
+	assert.equal(imapClient.mailboxes.get("Drafts")?.length, 2);
 });

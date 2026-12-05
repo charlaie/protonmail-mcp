@@ -42,13 +42,14 @@ export const CreateDraftSchema = DraftContentSchema.safeExtend({
 const PatchRecipientsSchema = z
 	.union([EmailAddressSchema, z.array(EmailAddressSchema)])
 	.transform((value) => (Array.isArray(value) ? value : [value]));
+const ExpectedRevisionSchema = z
+	.string()
+	.regex(/^[a-f0-9]{64}$/)
+	.describe("Revision returned by get_draft. Rejects stale changes.");
 const DraftPatchSchema = z.object({
 	...MediaInputFields,
 	operationId: OperationIdSchema,
-	expectedRevision: z
-		.string()
-		.regex(/^[a-f0-9]{64}$/)
-		.describe("Revision returned by get_draft. Rejects stale edits."),
+	expectedRevision: ExpectedRevisionSchema,
 	to: PatchRecipientsSchema.optional().describe(
 		"Omit to preserve; [] clears recipients.",
 	),
@@ -138,6 +139,15 @@ export const EditDraftRequestSchema = DraftPatchSchema.extend(DraftTargetFields)
 	.refine(withinMediaLimits, MEDIA_LIMIT_MESSAGE)
 	.superRefine(requireDraftTarget)
 	.transform((request): EditDraftRequest => withDraftTarget(request));
+
+export const DeleteDraftRequestSchema = z
+	.strictObject({
+		...DraftTargetFields,
+		expectedRevision: ExpectedRevisionSchema,
+	})
+	.superRefine(requireDraftTarget)
+	.transform((request) => withDraftTarget(request));
+export type DeleteDraftRequest = z.output<typeof DeleteDraftRequestSchema>;
 
 export const DraftLocatorSchema = z
 	.strictObject({
