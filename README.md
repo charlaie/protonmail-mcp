@@ -25,7 +25,11 @@ Give your assistant access to the Proton Mail folders you choose. Ask it to catc
 3. Copy the username and generated password from **Mailbox details** in Bridge. Choose the mailboxes and tools the assistant may use. Setup can generate or merge a configuration for **Claude Desktop, Codex, VS Code, or Cursor**, with a backup before it edits an existing file. [Find the Bridge credentials](https://proton.me/support/invalid-password-error-setting-email-client)
 4. Restart the MCP client and keep Bridge running. Try asking it to summarize the five newest unread messages in your inbox.
 
-Setup checks IMAP and SMTP authentication without sending a message. Run `pnpm run doctor` to check connectivity, permissions, the SQLite operation journal, and the MCP handshake.
+The terminal wizard checks your Bridge credentials over IMAP and SMTP without sending mail. Choose read-only access, full access, or a custom set of tools grouped into Reading, Attachments, Drafts, Sending, Inbox, and Recovery. New accounts start read-only; tools that change mail, inbox actions, and mailbox creation are opt-in. In any checklist, press `a` to toggle all options and `i` to invert the selection. After choosing what the assistant may do, choose the mailboxes it can access. Mailboxes that earlier choices depend on, such as Drafts for draft tools or Archive and Trash for those inbox actions, are preselected and kept. Setup preserves existing permissions when you run it again. It also asks about sender restrictions, outbound recipient restrictions when sending is enabled, and attachment approvals. Sending always requires message approval. Review the permissions before saving.
+
+Choose your MCP clients at the end; clients found on this computer are preselected. For each client you can merge the entry into its configuration file after a preview, copy it to the clipboard, print it as plain text, or save it to a file. Setup backs up client files before changing them. For VS Code, use its MCP configuration editor to find the file for your user profile.
+
+Run `pnpm run doctor` to check connectivity, permissions, the SQLite operation journal, and the MCP handshake.
 
 ## What you can ask
 

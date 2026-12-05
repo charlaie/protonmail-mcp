@@ -20,7 +20,13 @@ import {
 } from "@/policy/tools.js";
 import { type BridgeMailboxes, inboxDestinations } from "./mailboxes.js";
 import { chooseOutboundPolicy } from "./outbound.js";
-import { answer, confirm, validatedText } from "./prompts.js";
+import {
+	answer,
+	confirm,
+	multiselect,
+	section,
+	validatedText,
+} from "./prompts.js";
 
 type InboxActionName = (typeof InboxActionNameSchema.options)[number];
 type MailboxCreationKind = (typeof MailboxCreationKindSchema.options)[number];
@@ -29,8 +35,11 @@ type EnabledInboxWrites = Extract<InboxWritePolicy, { mode: "enabled" }>;
 
 type ExistingPolicy = ReadPolicy | null;
 
-type AccessMode = "custom" | "readOnly";
+type AccessMode = "full" | "readOnly" | "custom";
 type AttachmentMode = "disabled" | "selected" | "all";
+
+/** Mailbox path mapped to the reason an earlier choice requires it. */
+type RequiredMailboxes = Map<string, string>;
 
 const INBOX_ACTION_LABELS = {
 	mark_read: "Mark as read",
@@ -60,6 +69,17 @@ const DRAFT_MAILBOX_TOOLS: readonly ToolName[] = [
 	"reconcile_draft_operation",
 ];
 
+/** Tool definitions are declared in display order, grouped by feature. */
+const TOOL_ORDER = Object.keys(TOOL_DEFINITIONS) as ToolName[];
+
+/** Read-only tools preselected for a new account in Custom mode. */
+const STARTER_TOOLS = READ_ONLY_TOOLS.filter((name) =>
+	["Reading", "Attachments"].includes(TOOL_DEFINITIONS[name].group),
+);
+
+/** Lists longer than this get type-to-filter search instead of select-all keys. */
+const SEARCHABLE_MAILBOX_THRESHOLD = 12;
+
 const NO_ATTACHMENTS = {
 	allowedAttachmentExtensions: [],
 	requireAttachmentApproval: false,
@@ -71,21 +91,14 @@ export async function configurePermissions(
 	previous: ReadPolicy | null,
 ): Promise<ReadPolicy> {
 	const existing = previous?.bridgeUser === account ? previous : null;
-	const selectedTools = await chooseTools(existing);
-	const draftsPath = findSpecialMailbox(mailboxes, "drafts")?.path;
-	const draftPaths = requiredDraftPaths(selectedTools, draftsPath);
 
-	const readableMailboxes = await chooseMailboxes({
-		message: "Which mailboxes may the assistant read?",
-		mailboxes,
-		initialValues: existing?.allowedMailboxes ?? ["INBOX"],
-		requiredPaths: draftPaths,
-	});
-	const senders = await chooseSenders(existing, draftPaths.length > 0);
+	section("Permissions: what the assistant may do");
+	const selectedTools = await chooseTools(existing);
 	const attachments = await chooseAttachments(existing, selectedTools);
 	const allowedTools = attachments.allowedAttachmentExtensions.length
 		? selectedTools
 		: selectedTools.filter((name) => name !== "get_attachment");
+	const inboxActions = await chooseInboxActions(existing, allowedTools);
 	const mailboxCreation = await chooseMailboxCreation(existing, allowedTools);
 	const sendsMail = allowedTools.some(
 		(tool) => TOOL_DEFINITIONS[tool].group === "Sending",
@@ -93,144 +106,169 @@ export async function configurePermissions(
 	const outbound = sendsMail
 		? await chooseOutboundPolicy(existing?.outbound)
 		: existing?.outbound;
-	const inbox = await chooseInboxWrites({
+
+	section("Permissions: which mail the assistant may access");
+	const draftsPath = findSpecialMailbox(mailboxes, "drafts")?.path;
+	const destinations = destinationRequirements(inboxActions, mailboxes);
+	const readableMailboxes = await chooseMailboxes({
+		message: "Which mailboxes may the assistant read?",
+		mailboxes,
+		initialValues: existing?.allowedMailboxes ?? ["INBOX"],
+		required: new Map([
+			...draftRequirements(selectedTools, draftsPath),
+			...destinations,
+		]),
+	});
+	const inbox = await chooseWritableMailboxes({
 		existing,
-		allowedTools,
+		actions: inboxActions,
 		readableMailboxes,
 		mailboxes,
 		draftsPath,
+		destinations,
 	});
+	const senders = await chooseSenders(
+		existing,
+		draftsPath !== undefined && readableMailboxes.includes(draftsPath),
+	);
 
 	return createReadPolicy({
 		bridgeUser: account,
 		allowedTools,
+		allowedMailboxes: readableMailboxes,
+		inboxWrites: inbox,
 		...senders,
 		...attachments,
-		...inbox,
 		mailboxCreation,
 		outbound,
 		createdAt: existing?.createdAt,
 	});
 }
 
-function requiredDraftPaths(
+function draftRequirements(
 	selectedTools: readonly ToolName[],
 	draftsPath: string | undefined,
-): string[] {
+): RequiredMailboxes {
 	if (!selectedTools.some((name) => DRAFT_MAILBOX_TOOLS.includes(name)))
-		return [];
+		return new Map();
 	if (!draftsPath)
 		throw new Error(
 			"Draft tools were selected, but Bridge did not return a Drafts mailbox. Check the account or disable those tools.",
 		);
-	return [draftsPath];
+	return new Map([[draftsPath, "needed by draft tools"]]);
 }
 
+function destinationRequirements(
+	actions: readonly InboxActionName[],
+	mailboxes: BridgeMailboxes,
+): RequiredMailboxes {
+	return new Map(
+		inboxDestinations(actions, mailboxes).map(({ action, path }) => [
+			path,
+			`needed by ${INBOX_ACTION_LABELS[action]}`,
+		]),
+	);
+}
+
+/**
+ * Required mailboxes start selected. Deselecting one puts it back with a
+ * warning, since dropping it means changing the earlier choice instead.
+ */
 async function chooseMailboxes(input: {
 	message: string;
 	mailboxes: { path: string; specialUse?: string }[];
 	initialValues: string[];
-	requiredPaths: string[];
+	required: RequiredMailboxes;
 }) {
+	const { message, required } = input;
 	const options = input.mailboxes.map((mailbox) => ({
 		value: mailbox.path,
 		label: mailbox.path,
-		hint: mailbox.specialUse,
+		hint: required.get(mailbox.path) ?? mailbox.specialUse,
 	}));
-	let selected = [
-		...new Set([...input.initialValues, ...input.requiredPaths]),
-	].filter((path) => input.mailboxes.some((mailbox) => mailbox.path === path));
+	const available = new Set(options.map((option) => option.value));
+	const initialValues = [
+		...new Set([...input.initialValues, ...required.keys()]),
+	].filter((path) => available.has(path));
 
-	while (true) {
-		selected = await answer(
-			prompts.autocompleteMultiselect({
-				message: input.message,
-				options,
-				initialValues: selected,
-				required: true,
-			}),
+	const selected =
+		options.length > SEARCHABLE_MAILBOX_THRESHOLD
+			? await answer(
+					prompts.autocompleteMultiselect({
+						message: `${message} Type to filter.`,
+						options,
+						initialValues,
+						required: true,
+					}),
+				)
+			: await multiselect({ message, options, initialValues, required: true });
+	const missing = [...required].filter(([path]) => !selected.includes(path));
+	if (missing.length)
+		prompts.log.warn(
+			`Kept ${missing.map(([path, reason]) => `${path} (${reason})`).join(", ")}. To leave ${missing.length === 1 ? "it" : "them"} out, cancel and change the earlier choice.`,
 		);
-		const missing = input.requiredPaths.filter(
-			(path) => !selected.includes(path),
-		);
-		if (!missing.length) return selected;
-
-		prompts.log.error(
-			`The selected tools require these mailboxes: ${missing.join(", ")}. Include them or cancel and change the tool selection.`,
-		);
-	}
+	return [...selected, ...missing.map(([path]) => path)];
 }
 
 async function chooseTools(existing: ExistingPolicy): Promise<ToolName[]> {
 	const mode = await answer(
 		prompts.select<AccessMode>({
-			message: "Choose an access mode",
+			message: "How much access should the assistant have?",
 			options: [
 				{
 					value: "readOnly",
 					label: "Read-only",
-					hint: "No draft changes, inbox changes, sending, or cleanup deletion",
+					hint: "Search and read mail. No drafts, inbox changes, or sending.",
+				},
+				{
+					value: "full",
+					label: "Full access",
+					hint: "Every tool. Sending always asks you to approve the complete message.",
 				},
 				{
 					value: "custom",
-					label: "Choose individual tools",
-					hint: "Opt in to draft, sending, and inbox tools",
+					label: "Custom",
+					hint: "Opt in to individual draft, sending, and inbox tools",
 				},
 			],
 			initialValue: initialAccessMode(existing),
 		}),
 	);
-	const choices = ToolNameSchema.options.filter(
-		(name) => mode !== "readOnly" || !TOOL_DEFINITIONS[name].changesMail,
-	);
-	const starterTools = READ_ONLY_TOOLS.filter((name) =>
-		["Reading", "Attachments"].includes(TOOL_DEFINITIONS[name].group),
-	);
-	const initialValues = (existing?.allowedTools ?? starterTools).filter(
-		(name) => choices.includes(name),
-	);
+	if (mode === "full") return [...ToolNameSchema.options];
 
-	const selected = await answer(
-		prompts.groupMultiselect<string>({
-			message: "Which tools may the assistant use?",
-			options: groupToolOptions(choices),
-			initialValues,
-			required: false,
-		}),
+	const choices = TOOL_ORDER.filter(
+		(name) => mode === "custom" || !TOOL_DEFINITIONS[name].changesMail,
 	);
+	const saved = existing?.allowedTools.filter((name) => choices.includes(name));
+	// New accounts opt in to tools that change mail.
+	const defaults = mode === "readOnly" ? READ_ONLY_TOOLS : STARTER_TOOLS;
+
+	// Option types distribute over literal unions, so collect strings and parse.
+	const selected = await multiselect<string>({
+		message: "Which tools may the assistant use?",
+		options: choices.map((name) => ({
+			value: name,
+			label: `${TOOL_DEFINITIONS[name].group} · ${TOOL_DEFINITIONS[name].label}`,
+			hint: name,
+		})),
+		initialValues: saved?.length ? saved : [...defaults],
+		maxItems: 14,
+		required: false,
+	});
 	return ToolNameSchema.array().parse(selected);
 }
 
 function initialAccessMode(existing: ExistingPolicy): AccessMode {
 	if (!existing) return "readOnly";
+	const allowed = new Set(existing.allowedTools);
+	if (ToolNameSchema.options.every((name) => allowed.has(name))) return "full";
 	const grantsMailChanges = existing.allowedTools.some(
 		(name) => TOOL_DEFINITIONS[name].changesMail,
 	);
 	return grantsMailChanges ? "custom" : "readOnly";
 }
 
-function groupToolOptions(choices: readonly ToolName[]) {
-	const groups: prompts.GroupMultiSelectOptions<string>["options"] = {};
-	const groupOrder = new Set(
-		Object.values(TOOL_DEFINITIONS).map((definition) => definition.group),
-	);
-	for (const group of groupOrder) {
-		const options = choices
-			.filter((name) => TOOL_DEFINITIONS[name].group === group)
-			.map((name) => ({
-				value: name,
-				label: TOOL_DEFINITIONS[name].label,
-				hint: name,
-			}));
-		if (options.length) groups[group] = options;
-	}
-	return groups;
-}
-
-async function chooseSenders(
-	existing: ExistingPolicy,
-	requiresDrafts: boolean,
-) {
+async function chooseSenders(existing: ExistingPolicy, readsDrafts: boolean) {
 	const restrictSenders = await confirm(
 		"Restrict readable messages to selected senders or domains?",
 		Boolean(
@@ -241,7 +279,7 @@ async function chooseSenders(
 	if (!restrictSenders)
 		return { allowedSenderEmails: [], allowedSenderDomains: [] };
 
-	if (requiresDrafts)
+	if (readsDrafts)
 		prompts.note(
 			"Sender restrictions also apply to drafts. Include your own sender addresses or domains if you want to read and edit drafts sent from them.",
 			"Draft sender access",
@@ -283,9 +321,9 @@ async function chooseAttachments(
 		prompts.select<AttachmentMode>({
 			message: "Which attachments may be downloaded?",
 			options: [
-				{ value: "disabled", label: "Disabled" },
-				{ value: "selected", label: "Selected extensions" },
 				{ value: "all", label: "All files, including extensionless files" },
+				{ value: "selected", label: "Selected extensions" },
+				{ value: "disabled", label: "None" },
 			],
 			initialValue: initialAttachmentMode(existing),
 		}),
@@ -343,76 +381,67 @@ async function chooseMailboxCreation(
 ): Promise<MailboxCreationKind[]> {
 	if (!allowedTools.includes("create_mailbox")) return [];
 
-	return answer(
-		prompts.multiselect({
-			message:
-				"Which kinds of mailboxes may the assistant create? Reading or moving mail into new mailboxes still requires separate grants.",
-			options: MailboxCreationKindSchema.options.map((value) => ({
-				value,
-				label: MAILBOX_CREATION_LABELS[value],
-			})),
-			initialValues: existing?.mailboxCreation ?? [],
-			required: true,
-		}),
-	);
+	return multiselect({
+		message:
+			"Which kinds of mailboxes may the assistant create? Reading or moving mail into new mailboxes still requires separate grants.",
+		options: MailboxCreationKindSchema.options.map((value) => ({
+			value,
+			label: MAILBOX_CREATION_LABELS[value],
+		})),
+		initialValues: existing?.mailboxCreation ?? [],
+		required: true,
+	});
 }
 
-async function chooseInboxWrites(input: {
+async function chooseInboxActions(
+	existing: ExistingPolicy,
+	allowedTools: readonly ToolName[],
+): Promise<InboxActionName[]> {
+	if (!allowedTools.includes("manage_message")) return [];
+
+	return multiselect({
+		message: "Which inbox actions may run without a per-action approval?",
+		options: InboxActionNameSchema.options.map((value) => ({
+			value,
+			label: INBOX_ACTION_LABELS[value],
+		})),
+		initialValues: savedInboxSelection(existing, (writes) => writes.actions),
+		required: true,
+	});
+}
+
+async function chooseWritableMailboxes(input: {
 	existing: ExistingPolicy;
-	allowedTools: readonly ToolName[];
+	actions: InboxActionName[];
 	readableMailboxes: string[];
 	mailboxes: BridgeMailboxes;
 	draftsPath: string | undefined;
-}): Promise<{ inboxWrites: InboxWritePolicy; allowedMailboxes: string[] }> {
-	const { existing, mailboxes, draftsPath } = input;
-	if (!input.allowedTools.includes("manage_message"))
-		return {
-			inboxWrites: { mode: "disabled" },
-			allowedMailboxes: input.readableMailboxes,
-		};
+	destinations: RequiredMailboxes;
+}): Promise<InboxWritePolicy> {
+	const { existing, actions, draftsPath } = input;
+	if (!actions.length) return { mode: "disabled" };
 
-	const actions = await answer(
-		prompts.multiselect({
-			message: "Which inbox actions may run without a per-action approval?",
-			options: InboxActionNameSchema.options.map((value) => ({
-				value,
-				label: INBOX_ACTION_LABELS[value],
-			})),
-			initialValues: initialInboxSelection(
-				existing,
-				(writes) => writes.actions,
-			),
-			required: true,
-		}),
+	const writable = input.mailboxes.filter(
+		(mailbox) =>
+			mailbox.path !== draftsPath &&
+			input.readableMailboxes.includes(mailbox.path),
 	);
-	const destinations = inboxDestinations(actions, mailboxes);
-	const allowedMailboxes = await addDestinationReads(
-		input.readableMailboxes,
-		destinations,
-	);
-	const writable = allowedMailboxes.filter((path) => path !== draftsPath);
 	if (!writable.length)
 		throw new Error(
 			"Inbox actions require at least one readable non-Drafts mailbox.",
 		);
 
-	const writableMailboxes = await chooseMailboxes({
-		message:
-			"Writable source and destination mailboxes. Include Archive or Trash if those actions are enabled.",
-		mailboxes: writable.map((path) => ({ path })),
-		requiredPaths: destinations,
-		initialValues: initialInboxSelection(
-			existing,
-			(writes) => writes.mailboxes,
-		),
+	const mailboxes = await chooseMailboxes({
+		message: "Which mailboxes may inbox actions change?",
+		mailboxes: writable,
+		required: input.destinations,
+		initialValues: savedInboxSelection(existing, (writes) => writes.mailboxes),
 	});
-	return {
-		inboxWrites: { mode: "enabled", actions, mailboxes: writableMailboxes },
-		allowedMailboxes,
-	};
+	return { mode: "enabled", actions, mailboxes };
 }
 
-function initialInboxSelection<T>(
+/** Existing accounts keep their saved inbox grants; new accounts opt in. */
+function savedInboxSelection<T>(
 	existing: ExistingPolicy,
 	saved: (writes: EnabledInboxWrites) => T[],
 ): T[] {
@@ -421,40 +450,19 @@ function initialInboxSelection<T>(
 	return [];
 }
 
-async function addDestinationReads(
-	readableMailboxes: string[],
-	destinations: string[],
-) {
-	const missingReads = destinations.filter(
-		(path) => !readableMailboxes.includes(path),
-	);
-	if (!missingReads.length) return readableMailboxes;
-
-	const addReads = await confirm(
-		`These actions need read and write access to ${missingReads.join(", ")}. Add those readable mailboxes?`,
-		false,
-	);
-	if (!addReads)
-		throw new Error(
-			"Inbox actions were not granted. Run setup again to change the selections.",
-		);
-	return [...readableMailboxes, ...missingReads];
-}
-
 export function permissionReview(policy: ReadPolicy) {
 	return [
 		`Account: ${policy.bridgeUser}`,
 		`Readable mailboxes: ${policy.allowedMailboxes.join(", ")}`,
 		`Senders: ${describeSenders(policy)}`,
-		`Attachments: ${policy.allowedAttachmentExtensions.join(", ") || "Disabled"}`,
-		`Attachment approval: ${describeAttachmentApproval(policy)}`,
+		`Attachments: ${describeAttachments(policy)}`,
 		`Inbox changes: ${describeInboxWrites(policy.inboxWrites)}`,
-		`Mailbox creation: ${policy.mailboxCreation.join(", ") || "Disabled"}. New mailboxes need separate read and message-write grants.`,
+		`Mailbox creation: ${describeMailboxCreation(policy)}`,
 		`Outbound recipients: ${describeOutbound(policy.outbound)}`,
+		"",
 		"Enabled tools:",
-		...policy.allowedTools.map(
-			(name) => `  ${TOOL_DEFINITIONS[name].label} (${name})`,
-		),
+		...describeTools(policy.allowedTools),
+		"",
 		"All unlisted tools are disabled. Sending always requires approval of the complete message.",
 	].join("\n");
 }
@@ -483,12 +491,44 @@ function describeSenders(policy: ReadPolicy) {
 		: "All senders in selected mailboxes";
 }
 
-function describeAttachmentApproval(policy: ReadPolicy) {
-	if (!policy.allowedAttachmentExtensions.length) return "Not applicable";
-	return policy.requireAttachmentApproval ? "Every download" : "Not required";
+function describeAttachments(policy: ReadPolicy) {
+	const extensions = policy.allowedAttachmentExtensions;
+	if (!extensions.length) return "Disabled";
+	const scope = extensions.includes("*") ? "All files" : extensions.join(", ");
+	const approval = policy.requireAttachmentApproval
+		? "approval for every download"
+		: "no approval";
+	return `${scope}, ${approval}`;
 }
 
 function describeInboxWrites(inboxWrites: InboxWritePolicy) {
 	if (inboxWrites.mode === "disabled") return "Disabled";
-	return `${inboxWrites.actions.join(", ")} in ${inboxWrites.mailboxes.join(", ")}`;
+	const actions = inboxWrites.actions.map(
+		(action) => INBOX_ACTION_LABELS[action],
+	);
+	return `${actions.join(", ")} in ${inboxWrites.mailboxes.join(", ")}`;
+}
+
+function describeMailboxCreation(policy: ReadPolicy) {
+	if (!policy.mailboxCreation.length) return "Disabled";
+	const kinds = policy.mailboxCreation.map(
+		(kind) => MAILBOX_CREATION_LABELS[kind],
+	);
+	return `${kinds.join(", ")}. New mailboxes need separate read and write grants.`;
+}
+
+/** One line per tool group keeps the review readable when most tools are enabled. */
+function describeTools(allowedTools: readonly ToolName[]) {
+	if (!allowedTools.length) return ["  None"];
+	if (TOOL_ORDER.every((name) => allowedTools.includes(name)))
+		return ["  All tools"];
+	const groups = new Map<string, string[]>();
+	for (const name of TOOL_ORDER) {
+		if (!allowedTools.includes(name)) continue;
+		const { group, label } = TOOL_DEFINITIONS[name];
+		groups.set(group, [...(groups.get(group) ?? []), label]);
+	}
+	return [...groups].map(
+		([group, labels]) => `  ${group}: ${labels.join(", ")}`,
+	);
 }

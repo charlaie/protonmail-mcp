@@ -11,11 +11,12 @@ type InboxAction = Extract<
 
 const DESTINATION_NAMES = { archive: "Archive", trash: "Trash" } as const;
 
+/** Special mailboxes that the selected actions move messages into. */
 export function inboxDestinations(
 	actions: readonly InboxAction[],
 	mailboxes: BridgeMailboxes,
 ) {
-	const destinations: string[] = [];
+	const destinations: { action: "archive" | "trash"; path: string }[] = [];
 	for (const action of actions) {
 		if (action !== "archive" && action !== "trash") continue;
 		const mailbox = findSpecialMailbox(mailboxes, action);
@@ -23,7 +24,7 @@ export function inboxDestinations(
 			throw new Error(
 				`${DESTINATION_NAMES[action]} was not returned by Bridge. Disable the ${action} action or check the account.`,
 			);
-		destinations.push(mailbox.path);
+		destinations.push({ action, path: mailbox.path });
 	}
 	return destinations;
 }

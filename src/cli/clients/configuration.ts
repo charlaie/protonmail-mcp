@@ -25,23 +25,31 @@ export const CLIENTS = {
 		label: "Claude Desktop",
 		instructions:
 			"Open Claude Desktop Settings > Developer > Edit Config, merge this entry, then fully quit and reopen Claude Desktop.",
+		restart: "Fully quit and reopen Claude Desktop.",
 	},
 	codex: {
 		label: "Codex",
 		instructions:
 			"Merge this table into your Codex config.toml, then start a new Codex session.",
+		restart: "Start a new Codex session.",
 	},
 	vscode: {
 		label: "VS Code",
 		instructions:
 			"Run MCP: Open User Configuration in VS Code, merge this entry, then use MCP: List Servers to start or restart Proton Mail.",
+		restart:
+			"In VS Code, run MCP: List Servers and start or restart Proton Mail.",
 	},
 	cursor: {
 		label: "Cursor",
 		instructions:
 			"Merge this entry into ~/.cursor/mcp.json, then restart the Proton Mail server from Cursor's MCP settings.",
+		restart: "Restart the Proton Mail server from Cursor's MCP settings.",
 	},
-} satisfies Record<ClientName, { label: string; instructions: string }>;
+} satisfies Record<
+	ClientName,
+	{ label: string; instructions: string; restart: string }
+>;
 
 const JsonObjectSchema = z.record(z.string(), z.json());
 

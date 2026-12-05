@@ -21,6 +21,7 @@ import type { BridgeMailboxes } from "./mailboxes.js";
 import { configurePermissions, permissionReview } from "./permissions.js";
 import {
 	confirm,
+	section as heading,
 	requireNonBlank,
 	requireTerminal,
 	validatedText,
@@ -79,6 +80,7 @@ export async function runSetupCommand({
 			"Configure Bridge credentials first with protonmail-mcp setup.",
 		);
 
+	heading("Bridge connection");
 	const storage = await configureStorage(configPath, existing);
 	const connection = await connectToBridge({
 		configPath,
@@ -95,11 +97,15 @@ export async function runSetupCommand({
 	const policy = await choosePolicy(section, config, mailboxes);
 	if (!policy) return;
 
+	heading("Review");
 	prompts.note(
 		settingsReview(policy, configPath, config.storage),
 		"Review before saving",
 	);
-	if (!(await confirm("Save these settings and permissions?", false))) return;
+	if (!(await confirm("Save these settings and permissions?", true))) {
+		prompts.outro("Nothing was saved.");
+		return;
+	}
 	await commitSettings({
 		configPath,
 		config,
