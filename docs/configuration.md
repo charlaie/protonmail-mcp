@@ -41,7 +41,7 @@ Client configuration installation uses the same path locks while checking the re
 
 The server supports config version 1, policy version 3, and journal schema version 1. Run setup to replace an unsupported policy and review all permissions again. The fields in the version 3 policy example are required. Unknown fields are rejected. [Policy example](../policy.example.json)
 
-Unversioned and unsupported journals are refused without rewriting their records. Preserve them for manual inspection of prior writes. After resolving pending operations, configure a separate `storage.operationsDirectory` for a fresh development state. A fresh, deleted, or stale-restored journal loses replay protection for earlier operations. Do not retry prior writes under new operation IDs just because a new journal has no record of them.
+An unversioned journal from an earlier build is adopted in place only when it contains no records and every table and index matches a current definition; the server adds the missing definitions and the version. Other unversioned and unsupported journals are refused without rewriting their records. Preserve them for manual inspection of prior writes. After resolving pending operations, configure a separate `storage.operationsDirectory` for a fresh development state. A fresh, deleted, or stale-restored journal loses replay protection for earlier operations. Do not retry prior writes under new operation IDs just because a new journal has no record of them.
 
 Saved absolute storage paths remain in effect, and setup reuses them. To change locations, edit `storage.policyFile` and `storage.operationsDirectory` directly in the config. Preserve prior journals for recovery; no files are moved automatically.
 
@@ -58,6 +58,14 @@ Run `protonmail-mcp doctor --json` to monitor the journal. Doctor verifies the e
 The journal result also reports `unresolved.drafts`, `unresolved.sends`, and `unresolved.inbox` using the same criteria as the recovery tools. A count indicates available recovery records. It can include sends waiting for approval and operations still running. Review the records before retrying a write.
 
 Before recording a new operation or dispatch claim, the server verifies the journal schema inside the write transaction. It also checks the schema before deleting the original draft after an edit or send. A missing or changed schema stops cleanup, and a previously accepted send stays accepted. Existing operation records can still be inspected when their tables remain readable.
+
+## What approval and policy protect
+
+Send approval and the access policy constrain an agent that acts through this server's MCP tools. Each send needs a single-use approval bound to its exact content, and the server rechecks grants immediately before writing. The server cannot see who answered the approval form: any program that can act as an MCP client can answer it. Use clients that show the form to you, and do not let agents write or run their own MCP clients against this server.
+
+These controls do not contain software that can run commands as your OS user. Such software can read the config file, which holds the Bridge password, and then read, send, move, or delete mail over IMAP and SMTP without this server. The Bridge password is separate from your Proton account password, cannot sign in to Proton's web or account settings, and Bridge accepts it only on the loopback interface. Resetting the account in Bridge revokes it.
+
+If an agent on the same computer has shell or file access, deny it access to the protonmail-mcp configuration directory and operation directory in its sandbox or permission settings, and keep send tools and recipient restrictions as narrow as you need.
 
 ## Access policy
 

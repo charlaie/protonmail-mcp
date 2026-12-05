@@ -94,14 +94,22 @@ async function fetchDraftSummary(
 			"Draft sender is not allowed by the read policy.",
 			"configure",
 		);
-	if (
-		!withinMessageReadLimit(summary.size) ||
-		!summary.flags?.has("\\Draft") ||
-		(summary.flags.has("\\Deleted") && !options.allowPendingDeletion)
-	)
+	if (!withinMessageReadLimit(summary.size))
 		throw new MailError(
 			"UNSUPPORTED_CONTENT",
-			"Draft is oversized, lacks a known size or Draft flag, or is marked for deletion. Inspect it in Proton Mail.",
+			"Draft size is unknown or exceeds the 10 MiB read limit. Inspect it in Proton Mail.",
+			"never",
+		);
+	if (!summary.flags?.has("\\Draft"))
+		throw new MailError(
+			"UNSUPPORTED_CONTENT",
+			"This message is not flagged as a draft. Use the reading tools for ordinary messages.",
+			"never",
+		);
+	if (summary.flags.has("\\Deleted") && !options.allowPendingDeletion)
+		throw new MailError(
+			"UNSUPPORTED_CONTENT",
+			"Draft is marked for deletion, usually by an interrupted cleanup. Run the matching retry cleanup tool for its operation, or inspect it in Proton Mail.",
 			"never",
 		);
 	return summary;

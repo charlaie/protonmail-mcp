@@ -47,21 +47,56 @@ function journalVersion(db: DatabaseSync) {
 		.user_version;
 }
 
+const StoredObjectSchema = z.object({
+	type: z.string(),
+	name: z.string(),
+	sql: z.string().nullable(),
+});
+
+const JOURNAL_STATEMENTS = new Set(
+	JOURNAL_SCHEMA.map((statement) => statement.slice(0, -1)),
+);
+
+/**
+ * Earlier builds created a subset of the current tables without a version.
+ * Such a journal is adopted only when every object is a current definition
+ * and no table holds a record, so no claim or recovery evidence can be lost.
+ */
+function isEmptyEarlierJournal(db: DatabaseSync) {
+	const objects = db
+		.prepare("SELECT type, name, sql FROM sqlite_schema")
+		.all()
+		.map((row) => StoredObjectSchema.parse(row));
+	const definitions = objects.filter((object) => object.sql !== null);
+	if (!definitions.every((object) => JOURNAL_STATEMENTS.has(object.sql ?? "")))
+		return false;
+	return objects
+		.filter((object) => object.type === "table")
+		.every(
+			(table) =>
+				db.prepare(`SELECT 1 FROM "${table.name}" LIMIT 1`).get() === undefined,
+		);
+}
+
 function initializeJournal(db: DatabaseSync) {
 	if (journalVersion(db) === JOURNAL_VERSION) return;
 	transact(db, () => {
 		const version = journalVersion(db);
 		if (version === JOURNAL_VERSION) return;
-		const existingTable = db
-			.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' LIMIT 1")
-			.get();
-		if (version !== 0 || existingTable)
+		if (version !== 0 || !isEmptyEarlierJournal(db))
 			throw new MailError(
 				"STORAGE_FAILED",
-				"Unsupported operation journal format. This development build does not migrate older journals. Keep the existing journal for manual recovery; use a separate operationsDirectory for a fresh development account state.",
+				"Unsupported operation journal format. Journals containing records are not migrated. Keep the existing journal for manual recovery; use a separate operationsDirectory for a fresh development account state.",
 				"configure",
 			);
-		db.exec(JOURNAL_SCHEMA.join(" "));
+		const existing = new Set(
+			db
+				.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL")
+				.all()
+				.map((row) => JournalDefinitionSchema.parse(row).sql),
+		);
+		for (const statement of JOURNAL_SCHEMA)
+			if (!existing.has(statement.slice(0, -1))) db.exec(statement);
 		db.exec(`PRAGMA user_version=${JOURNAL_VERSION}`);
 	});
 }

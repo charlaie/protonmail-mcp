@@ -61,6 +61,14 @@ test("tool catalog footprint stays within explicit schema budgets", async (t) =>
 				),
 			}),
 		);
+		// Agents read these descriptions; sends must say approval is the user's alone.
+		for (const tool of tools.filter((tool) =>
+			["send_email", "forward_email", "send_draft"].includes(tool.name),
+		))
+			assert.match(
+				tool.description ?? "",
+				/never script, simulate, or auto-answer/,
+			);
 		assert.ok(
 			catalogBytes <= 256_000,
 			`${scope} catalog exceeds 256 KB; inspect schema expansion`,

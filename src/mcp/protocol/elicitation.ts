@@ -148,7 +148,7 @@ function approvalPrompt(request: ApprovalRequest): ApprovalPrompt {
 						ApproveSendSchema,
 					)?.approve_send === true,
 				deniedMessage:
-					"Email not sent. Approval was absent, expired, changed, or already consumed.",
+					"Email not sent. Approval was absent, expired, changed, or already consumed. Request a new approval from the user; never answer it on their behalf.",
 			};
 		case "read_attachment":
 			return {

@@ -134,6 +134,59 @@ test("unsupported journals are refused by every facet without rewriting records"
 	}
 });
 
+test("an empty unversioned journal from an earlier build is adopted, but one with records or unknown tables is not", async (t) => {
+	const earlierTables = [
+		"CREATE TABLE sends (id TEXT PRIMARY KEY, record TEXT NOT NULL)",
+		"CREATE TABLE draft_claims (identity TEXT PRIMARY KEY, operation_id TEXT NOT NULL)",
+		"CREATE TABLE drafts (id TEXT PRIMARY KEY, message_id TEXT UNIQUE NOT NULL, record TEXT NOT NULL)",
+		"CREATE TABLE draft_mutations (identity TEXT PRIMARY KEY, operation_id TEXT NOT NULL)",
+		"CREATE TABLE inbox_operations (id TEXT PRIMARY KEY, record TEXT NOT NULL)",
+		"CREATE TABLE inbox_claims (identity TEXT PRIMARY KEY, operation_id TEXT NOT NULL)",
+	];
+	for (const [name, extra] of [
+		["empty", ""],
+		["with a record", "INSERT INTO sends VALUES ('earlier', '{}')"],
+		["with an unknown table", "CREATE TABLE notes (id TEXT)"],
+	] as const) {
+		await t.test(name, async (t) => {
+			const { directory, journal } = await fixture(t);
+			const db = new DatabaseSync(journal.sends.path);
+			try {
+				db.exec(`${earlierTables.join("; ")}; ${extra}`);
+				const before = db
+					.prepare("SELECT * FROM sqlite_schema ORDER BY name")
+					.all();
+				const reopened = createOperationJournal(account, directory);
+				if (name === "empty") {
+					await reopened.checkIntegrity();
+					const send = sendRecord();
+					await reopened.sends.prepare(send);
+					assert.deepEqual(await reopened.sends.get(send.operationId), send);
+					assert.deepEqual(db.prepare("PRAGMA user_version").get(), {
+						__proto__: null,
+						user_version: 1,
+					});
+					return;
+				}
+				await assert.rejects(reopened.sends.prepare(sendRecord()), {
+					code: "STORAGE_FAILED",
+					message: /Unsupported operation journal/,
+				});
+				assert.deepEqual(
+					db.prepare("SELECT * FROM sqlite_schema ORDER BY name").all(),
+					before,
+				);
+				assert.deepEqual(db.prepare("PRAGMA user_version").get(), {
+					__proto__: null,
+					user_version: 0,
+				});
+			} finally {
+				db.close();
+			}
+		});
+	}
+});
+
 test("unsafe journal schemas block new claims while preserving recovery reads", async (t) => {
 	for (const [name, change] of [
 		["missing index", "DROP INDEX drafts_by_logical_id"],
