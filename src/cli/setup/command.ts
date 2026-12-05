@@ -6,9 +6,11 @@ import {
 	launchSpecification,
 } from "@/cli/clients/configuration.js";
 import { checkMcpStartup } from "@/cli/diagnostics/mcp.js";
+import { platformKeychain } from "@/config/keychain.js";
 import { getDefaultStorage } from "@/config/paths.js";
 import { commitSettings, requirePolicyAccount } from "@/config/settings.js";
 import {
+	type CredentialStore,
 	readServerConfig,
 	resolveServerConfig,
 	type SendApprovalMode,
@@ -91,6 +93,7 @@ export async function runSetupCommand({
 		section,
 		storage,
 		sendApproval: existing?.sendApproval,
+		credentialStore: existing?.credentialStore,
 		bridge: existing?.bridge,
 		verify: dependencies.verifyConnection ?? verifyConnection,
 	});
@@ -182,21 +185,25 @@ async function connectToBridge(input: {
 	section: SetupSection;
 	storage: Storage;
 	sendApproval: SendApprovalMode | undefined;
+	credentialStore: CredentialStore | undefined;
 	bridge: BridgeConfig | undefined;
 	verify: typeof verifyConnection;
 }): Promise<VerifiedConnection | null> {
 	const { configPath, section, storage, sendApproval, verify } = input;
+	let { credentialStore } = input;
 	let bridge = input.bridge;
 	if (
 		section !== "permissions" &&
 		(!bridge || (await confirm("Change the saved Bridge connection?", false)))
 	)
 		bridge = await configureConnection(bridge);
+	if (section !== "permissions")
+		credentialStore = await chooseCredentialStore(credentialStore);
 
 	while (true) {
 		if (!bridge) throw new Error("Bridge credentials are missing.");
 		const config = resolveServerConfig(
-			{ version: 1, bridge, storage, sendApproval },
+			{ version: 1, bridge, storage, sendApproval, credentialStore },
 			resolve(configPath),
 		);
 		try {
@@ -210,6 +217,35 @@ async function connectToBridge(input: {
 			return null;
 		bridge = await configureConnection(bridge);
 	}
+}
+
+/**
+ * The keychain keeps the password out of files that agents, backups and
+ * sync tools can read. Software running as you can still ask the keychain.
+ */
+async function chooseCredentialStore(
+	current: CredentialStore | undefined,
+): Promise<CredentialStore> {
+	const keychain = platformKeychain();
+	if (typeof keychain === "string") return "file";
+	return answer(
+		prompts.select<CredentialStore>({
+			message: "Where should the Bridge password be stored?",
+			initialValue: current ?? "keychain",
+			options: [
+				{
+					value: "keychain",
+					label: "OS keychain",
+					hint: "Keeps the password out of the config file.",
+				},
+				{
+					value: "file",
+					label: "Config file",
+					hint: "Readable by any program that can read your files.",
+				},
+			],
+		}),
+	);
 }
 
 async function choosePolicy(
@@ -300,7 +336,7 @@ function settingsReview(
 		`Server configuration: ${resolve(configPath)}`,
 		`Policy: ${storage.policyFile}`,
 		`Journal: ${storage.operationsDirectory}`,
-		"Bridge password: [hidden]",
+		`Bridge password: [hidden], stored in ${config.credentialStore === "keychain" ? "the OS keychain" : "the config file"}`,
 	].join("\n");
 }
 

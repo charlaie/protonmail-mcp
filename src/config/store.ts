@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { ConfigSchema } from "@/bridge/config.js";
 import { isMissingFile, writePrivateFile } from "@/shared/private-file.js";
+import { type Keychain, platformKeychain } from "./keychain.js";
 import { getConfigFilePath, getDefaultStorage } from "./paths.js";
 
 const StorageSchema = z.strictObject({
@@ -14,12 +15,77 @@ const StorageSchema = z.strictObject({
 export const SendApprovalModeSchema = z.enum(["client", "desktop"]);
 export type SendApprovalMode = z.infer<typeof SendApprovalModeSchema>;
 
+/** `file` keeps the Bridge password in this config; `keychain` uses the OS secret store. */
+export const CredentialStoreSchema = z.enum(["file", "keychain"]);
+export type CredentialStore = z.infer<typeof CredentialStoreSchema>;
+
 const ServerConfigSchema = z.strictObject({
 	version: z.literal(1),
 	bridge: ConfigSchema,
 	storage: StorageSchema.optional(),
 	sendApproval: SendApprovalModeSchema.optional(),
+	credentialStore: CredentialStoreSchema.optional(),
 });
+
+export type KeychainProvider = () => Keychain | string;
+
+const KeychainReferenceSchema = z.looseObject({
+	credentialStore: z.literal("keychain"),
+	bridge: z.looseObject({
+		user: z.string(),
+		password: z.unknown().optional(),
+	}),
+});
+
+function requireKeychain(provider: KeychainProvider) {
+	const keychain = provider();
+	if (typeof keychain === "string")
+		throw new Error(
+			`${keychain} Set credentialStore to "file" or run the server where a keychain is available.`,
+		);
+	return keychain;
+}
+
+/** Fills in the password of a keychain-backed config before validation. */
+async function withStoredPassword(
+	value: unknown,
+	path: string,
+	provider: KeychainProvider,
+) {
+	const reference = KeychainReferenceSchema.safeParse(value);
+	if (!reference.success) return value;
+	const { bridge } = reference.data;
+	if (bridge.password !== undefined)
+		throw new Error(
+			`The configuration at ${path} stores its Bridge password in the keychain but also contains bridge.password. Remove one of them.`,
+		);
+	const password = await requireKeychain(provider).read(bridge.user);
+	if (password === undefined)
+		throw new Error(
+			`No Bridge password for ${bridge.user} is in the OS keychain. Run protonmail-mcp setup --section credentials --config ${JSON.stringify(path)}.`,
+		);
+	return { ...reference.data, bridge: { ...bridge, password } };
+}
+
+/** Saves a keychain-backed password before the file that refers to it. */
+export async function storeCredentials(
+	config: ServerConfig,
+	provider: KeychainProvider = platformKeychain,
+) {
+	if (config.credentialStore !== "keychain") return;
+	await requireKeychain(provider).write(
+		config.bridge.user,
+		config.bridge.password,
+	);
+}
+
+/** File contents for a config; keychain-backed configs omit the password. */
+export function serializeServerConfig(config: ServerConfig) {
+	const { password: _password, ...bridge } = config.bridge;
+	const stored =
+		config.credentialStore === "keychain" ? { ...config, bridge } : config;
+	return `${JSON.stringify(stored, null, 2)}\n`;
+}
 
 /** Relative storage paths resolve beside the configuration file. */
 function resolveStorage(
@@ -48,6 +114,7 @@ export type ServerConfig = ReturnType<typeof resolveServerConfig>;
 
 export async function readServerConfig(
 	path = getConfigFilePath(),
+	keychain: KeychainProvider = platformKeychain,
 ): Promise<ServerConfig | null> {
 	const absolutePath = resolve(path);
 	let contents: string;
@@ -58,17 +125,29 @@ export async function readServerConfig(
 		throw error;
 	}
 
-	try {
-		return resolveServerConfig(JSON.parse(contents), absolutePath);
-	} catch {
-		throw new Error(
+	const invalid = () =>
+		new Error(
 			`Invalid configuration at ${absolutePath}. Check its JSON structure and bridge settings, or run protonmail-mcp setup --config ${JSON.stringify(absolutePath)}.`,
 		);
+	let value: unknown;
+	try {
+		value = JSON.parse(contents);
+	} catch {
+		throw invalid();
+	}
+	const complete = await withStoredPassword(value, absolutePath, keychain);
+	try {
+		return resolveServerConfig(complete, absolutePath);
+	} catch {
+		throw invalid();
 	}
 }
 
-export async function requireServerConfig(path = getConfigFilePath()) {
-	const config = await readServerConfig(path);
+export async function requireServerConfig(
+	path = getConfigFilePath(),
+	keychain: KeychainProvider = platformKeychain,
+) {
+	const config = await readServerConfig(path, keychain);
 	if (!config) {
 		const absolutePath = resolve(path);
 		throw new Error(
@@ -81,7 +160,9 @@ export async function requireServerConfig(path = getConfigFilePath()) {
 export async function saveServerConfig(
 	config: ServerConfig,
 	path = getConfigFilePath(),
+	keychain: KeychainProvider = platformKeychain,
 ) {
 	const validated = resolveServerConfig(config, resolve(path));
-	await writePrivateFile(path, `${JSON.stringify(validated, null, 2)}\n`);
+	await storeCredentials(validated, keychain);
+	await writePrivateFile(path, serializeServerConfig(validated));
 }

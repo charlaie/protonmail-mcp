@@ -7,8 +7,15 @@ import {
 	stagePrivateFile,
 	writePrivateFile,
 } from "@/shared/private-file.js";
+import { platformKeychain } from "./keychain.js";
 import { withSettingsLocks } from "./locks.js";
-import { resolveServerConfig, type ServerConfig } from "./store.js";
+import {
+	type KeychainProvider,
+	resolveServerConfig,
+	type ServerConfig,
+	serializeServerConfig,
+	storeCredentials,
+} from "./store.js";
 
 export function requirePolicyAccount(
 	policy: ReadPolicy | null,
@@ -34,6 +41,7 @@ export async function commitSettings(
 		expectedPolicy: string | null;
 	},
 	replace: typeof replacePrivateFile = replacePrivateFile,
+	keychain: KeychainProvider = platformKeychain,
 ) {
 	const configPath = resolve(input.configPath);
 	const config = resolveServerConfig(input.config, configPath);
@@ -58,7 +66,12 @@ export async function commitSettings(
 				);
 			requireStoredPolicyAccount(currentPolicy, account);
 
-			const stagedConfig = await stagePrivateFile(configPath, toJson(config));
+			// The keychain entry precedes the file that refers to it.
+			await storeCredentials(config, keychain);
+			const stagedConfig = await stagePrivateFile(
+				configPath,
+				serializeServerConfig(config),
+			);
 			staged.push(stagedConfig);
 			const stagedPolicy = await stagePrivateFile(policyPath, toJson(policy));
 			staged.push(stagedPolicy);

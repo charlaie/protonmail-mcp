@@ -127,6 +127,7 @@ export async function diagnoseServer(
 		"Regenerate the client configuration and verify its absolute executable and config paths.",
 		checkMcp,
 	);
+	results.push(credentialCheck(config));
 	results.push(sendApprovalCheck(config));
 	results.push({
 		check: "client compatibility",
@@ -137,6 +138,20 @@ export async function diagnoseServer(
 				: "In your selected client, confirm that approval forms display complete messages and that attachments are exposed as files. This command cannot verify the app's UI.",
 	});
 	return results;
+}
+
+/** Reports where the Bridge password is kept; it was already read to load this config. */
+export function credentialCheck(
+	config: Pick<ServerConfig, "credentialStore">,
+): DiagnosticResult {
+	return {
+		check: "credentials",
+		status: "passed",
+		message:
+			config.credentialStore === "keychain"
+				? "The Bridge password is read from the OS keychain, not the config file."
+				: "The Bridge password is stored in the config file. Run protonmail-mcp setup --section credentials to move it to the OS keychain.",
+	};
 }
 
 /** Reports where sends are approved; the dialog itself is never shown here. */

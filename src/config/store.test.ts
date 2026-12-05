@@ -145,3 +145,65 @@ test("send approval mode persists and rejects unknown channels", async (t) => {
 		),
 	);
 });
+
+function memoryKeychain() {
+	const entries = new Map<string, string>();
+	const keychain = {
+		read: async (account: string) => entries.get(account),
+		write: async (account: string, password: string) => {
+			entries.set(account, password);
+		},
+	};
+	return { entries, provider: () => keychain };
+}
+
+test("keychain-backed configs keep the password out of the file and restore it on load", async (t) => {
+	const directory = await mkdtemp(
+		join(tmpdir(), "protonmail-config-keychain-"),
+	);
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const path = join(directory, "config.json");
+	const { entries, provider } = memoryKeychain();
+	const config = resolveServerConfig(
+		{ version: 1, bridge: testConfig, credentialStore: "keychain" },
+		path,
+	);
+	await saveServerConfig(config, path, provider);
+	const contents = await readFile(path, "utf8");
+	assert.ok(!contents.includes(testConfig.password));
+	assert.ok(!("password" in JSON.parse(contents).bridge));
+	assert.equal(entries.get(testConfig.user), testConfig.password);
+	assert.deepEqual(await requireServerConfig(path, provider), config);
+
+	entries.clear();
+	await assert.rejects(
+		requireServerConfig(path, provider),
+		/No Bridge password for bridge@example\.com is in the OS keychain/,
+	);
+	await assert.rejects(
+		requireServerConfig(path, () => "OS keychain storage is not supported."),
+		/Set credentialStore to "file"/,
+	);
+	const both = JSON.parse(contents);
+	both.bridge.password = "duplicate";
+	await writeFile(path, JSON.stringify(both));
+	await assert.rejects(
+		requireServerConfig(path, provider),
+		/also contains bridge\.password/,
+	);
+});
+
+test("file-backed configs never consult the keychain", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "protonmail-config-file-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const path = join(directory, "config.json");
+	const unavailable = () => {
+		throw new Error("The keychain must not be used.");
+	};
+	const config = resolveServerConfig({ version: 1, bridge: testConfig }, path);
+	await saveServerConfig(config, path, unavailable);
+	assert.equal(
+		(await requireServerConfig(path, unavailable)).bridge.password,
+		testConfig.password,
+	);
+});

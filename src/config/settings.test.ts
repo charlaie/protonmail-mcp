@@ -117,3 +117,23 @@ test("concurrent commits sharing a policy cannot interleave", async (t) => {
 	await first;
 	await assert.rejects(commitSettings(input), /changed during setup/);
 });
+
+test("setup commits a keychain-backed password to the keychain, not the config file", async (t) => {
+	const { input } = await fixture(t, false);
+	const saved = new Map<string, string>();
+	const keychain = {
+		read: async (account: string) => saved.get(account),
+		write: async (account: string, password: string) => {
+			saved.set(account, password);
+		},
+	};
+	await commitSettings(
+		{ ...input, config: { ...input.config, credentialStore: "keychain" } },
+		undefined,
+		() => keychain,
+	);
+	const contents = (await readOptionalTextFile(input.configPath)) ?? "";
+	assert.ok(!contents.includes(testConfig.password));
+	assert.match(contents, /"credentialStore": "keychain"/);
+	assert.equal(saved.get(testConfig.user), testConfig.password);
+});

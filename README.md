@@ -50,7 +50,7 @@ Search supports pagination and read and starred filters. Drafts have stable IDs 
 - **Outgoing mail.** Optionally restrict recipient addresses, exact domains, or the total across To, Cc, and Bcc. The server checks current grants again before submission.
 - **Where you approve sends.** By default the MCP client shows an approval form. If agents on your computer can run code, choose the desktop dialog in setup: the server opens a native macOS or Linux dialog that no MCP client can answer. [Details](docs/configuration.md#what-approval-and-policy-protect)
 - **Client support.** Configuration generation covers server startup. Before enabling sends, verify that your client shows every recipient and the entire message in its approval UI. Attachment downloads require a client that can handle embedded binary resources.
-- **Local storage.** The server stores Bridge credentials in the account config and recovery records in SQLite. Your MCP client and its model provider can receive any mail content you expose through the tools. Treat message bodies and files as untrusted input.
+- **Local storage.** The server stores the Bridge password in the OS keychain (macOS and Linux) or in the account config, and recovery records in SQLite. Your MCP client and its model provider can receive any mail content you expose through the tools. Treat message bodies and files as untrusted input.
 
 ## Configure and troubleshoot
 

@@ -20,7 +20,8 @@ The version 1 server config contains `bridge` settings and optional `storage` pa
     "policyFile": "read-policy.json",
     "operationsDirectory": "send-operations"
   },
-  "sendApproval": "client"
+  "sendApproval": "client",
+  "credentialStore": "file"
 }
 ```
 
@@ -71,7 +72,9 @@ Send approval and the access policy constrain an agent that acts through this se
 
 Desktop approval stops an MCP client from approving its own sends. It does not stop software that can control your desktop. On macOS, keep Accessibility permission away from terminals and apps that agents run in, because that permission lets a program click dialog buttons.
 
-These controls do not contain software that can run commands as your OS user. Such software can read the config file, which holds the Bridge password, and then read, send, move, or delete mail over IMAP and SMTP without this server. The Bridge password is separate from your Proton account password, cannot sign in to Proton's web or account settings, and Bridge accepts it only on the loopback interface. Resetting the account in Bridge revokes it.
+`credentialStore` chooses where the Bridge password lives. `"file"` (the default for existing configs) keeps it in `bridge.password`. `"keychain"` keeps it in the macOS login keychain or the Linux Secret Service (`secret-tool`) under the service `protonmail-mcp Bridge password` and your Bridge username, and the config file omits `bridge.password`. Setup offers the keychain where one is available and moves the password when you change the setting. The password is passed to the keychain tools on standard input, never as a command-line argument. If the keychain entry is missing, the server refuses to start and names the setup command that restores it.
+
+The keychain keeps the password out of files that file-reading agents, backups and sync tools can see. It does not stop software that can run commands as your OS user: such software can ask the keychain tool for the entry just as the server does. These controls therefore do not contain software that can run commands as your OS user. Such software can obtain the Bridge password and then read, send, move, or delete mail over IMAP and SMTP without this server. The Bridge password is separate from your Proton account password, cannot sign in to Proton's web or account settings, and Bridge accepts it only on the loopback interface. Resetting the account in Bridge revokes it.
 
 If an agent on the same computer has shell or file access, deny it access to the protonmail-mcp configuration directory and operation directory in its sandbox or permission settings, and keep send tools and recipient restrictions as narrow as you need.
 
