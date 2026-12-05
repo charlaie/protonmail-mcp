@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { DraftOperationSchema } from "@/mail/drafts/model.js";
@@ -20,13 +21,28 @@ export function messageIdentityKey(identity: GetMessageInput) {
 }
 
 /** Operation IDs of in-progress delete_draft reservations. */
-export const DELETION_PREFIX = "delete_draft:";
+const DELETION_PREFIX = "delete_draft:";
+/** Longer than any delete; a reservation left by a crash lapses after this. */
+const DELETION_TTL_MS = 10 * 60 * 1000;
+
+/** A reservation ID that records when it lapses. */
+export function deletionReservation(now: number) {
+	return `${DELETION_PREFIX}${now + DELETION_TTL_MS}:${randomUUID()}`;
+}
+
+function isLapsedDeletion(operationId: string, now: number) {
+	if (!operationId.startsWith(DELETION_PREFIX)) return false;
+	const expiresAt = Number(
+		operationId.slice(DELETION_PREFIX.length).split(":")[0],
+	);
+	return !Number.isFinite(expiresAt) || expiresAt <= now;
+}
 
 function conflict(operationId: string): never {
 	if (operationId.startsWith(DELETION_PREFIX))
 		throw new MailError(
 			"OPERATION_CONFLICT",
-			"A delete_draft call is deleting this draft. Read the draft again; if delete_draft was interrupted, repeat it to finish or release the draft.",
+			"A delete_draft call is deleting this draft. Read the draft again after it finishes; a reservation left by an interrupted delete lapses after ten minutes.",
 			"reconcile",
 		);
 	throw new MailError(
@@ -59,12 +75,17 @@ function assertIdentityUnclaimed(
 	db: DatabaseSync,
 	identity: GetMessageInput,
 	key: string,
+	now: number,
 ) {
 	const inboxOwner = claimOwner(db, "inbox_claims", key);
 	if (inboxOwner !== undefined) conflict(inboxOwner);
 
 	const draftEditOwner = claimOwner(db, "draft_mutations", key);
-	if (draftEditOwner !== undefined) conflict(draftEditOwner);
+	if (draftEditOwner !== undefined && isLapsedDeletion(draftEditOwner, now))
+		db.prepare(
+			"DELETE FROM draft_mutations WHERE identity = ? AND operation_id = ?",
+		).run(key, draftEditOwner);
+	else if (draftEditOwner !== undefined) conflict(draftEditOwner);
 
 	const sendOwner = claimOwner(db, "draft_claims", key);
 	if (sendOwner !== undefined && sendHoldsDraft(db, sendOwner))
@@ -115,9 +136,10 @@ export function assertMessageMutable(
 	db: DatabaseSync,
 	identity: GetMessageInput,
 	messageId?: string,
+	now = Date.now(),
 ) {
 	const key = messageIdentityKey(identity);
-	assertIdentityUnclaimed(db, identity, key);
+	assertIdentityUnclaimed(db, identity, key, now);
 	if (messageId) assertMessageIdUnclaimed(db, messageId);
 	return key;
 }
