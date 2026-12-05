@@ -40,3 +40,4 @@ Use `@/` imports rooted at `src/` across directories (for example, `@/shared/err
 
 - Never log to stdout while running as an MCP server; stdout is reserved for MCP protocol messages. Use stderr for diagnostics. CLI commands may intentionally print command results to stdout.
 - Always run `pnpm check` after making changes to format and lint with Biome
+- Never commit personally identifiable information. This includes real email addresses, names, Bridge usernames or passwords, account or message identifiers (Message-IDs, UIDs and UIDVALIDITY values, `X-Pm-*` IDs), message subjects or bodies, and local paths containing a username. Tests, fixtures, docs and examples use `example.com` addresses and invented values. When reproducing a live Bridge finding, describe its behavior with invented values rather than pasting real headers or content. Scan the staged diff for PII before every commit.
