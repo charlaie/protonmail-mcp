@@ -60,6 +60,9 @@ async function mailboxesWithReadPolicy(
 	});
 }
 
+const EMPTY_TEXT_SEARCH_HINT =
+	"No messages matched. Text filters match literal substrings, so the sender may have used other words. Try from with since/before instead, then classify candidates with batch_get_messages.";
+
 export function registerReadTools(input: {
 	server: ToolRegistry;
 	imap: MailboxLister;
@@ -107,7 +110,13 @@ export function registerReadTools(input: {
 		async (query) => {
 			const mail = await mailAccess();
 			const page = await mail.searchMessages(query);
-			return jsonResponse({ status: "ok", ...page });
+			const textFiltered = Boolean(query.query || query.subject || query.to);
+			const empty = !query.cursor && page.messages.length === 0;
+			return jsonResponse({
+				status: "ok",
+				...page,
+				...(textFiltered && empty ? { hint: EMPTY_TEXT_SEARCH_HINT } : {}),
+			});
 		},
 	);
 

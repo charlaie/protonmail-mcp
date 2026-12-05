@@ -583,3 +583,24 @@ test("mailbox lists show which inbox actions policy grants in each readable mail
 		INBOX: ["archive", "star"],
 	});
 });
+
+test("an empty text-filtered search suggests the sender and date fallback", async (t) => {
+	const { client } = await fixture(t);
+	const search = async (args: object) => {
+		const response = await client.callTool("search_messages", {
+			mailbox: "INBOX",
+			starred: true,
+			...args,
+		});
+		assert.ok(isSpecType.CallToolResult(response));
+		const page = SearchOutputSchema.parse(response.structuredContent);
+		assert.ok(page.status === "ok");
+		assert.equal(page.messages.length, 0);
+		return page;
+	};
+	assert.match(
+		(await search({ subject: "order" })).hint ?? "",
+		/from with since\/before/,
+	);
+	assert.equal((await search({ from: "shop@example.com" })).hint, undefined);
+});

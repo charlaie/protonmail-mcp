@@ -107,7 +107,7 @@ export function registerDraftTools(input: {
 			outputSchema: GetDraftOutputSchema,
 			annotations: READ_ONLY_TOOL,
 			description:
-				"Read a policy-authorized draft by stable draftId or by mailbox, UID and UIDVALIDITY. Returns a body page (4000 characters by default, at most 16000 via textLimit). Continue with textOffset=textPage.nextOffset and expectedRevision=revision until null. Returns draftId, current physical identity, Bcc, byte-free file/image manifests and its revision token. Keep revision for edit_draft expectedRevision. Logical IDs survive server-managed edits and restarts with the same account journal; unresolved APPEND blocks ID resolution. Empty unfinished drafts are supported. Arbitrary HTML, unsupported media, oversized drafts, and disallowed senders are refused.",
+				"Read a policy-authorized draft by stable draftId or by mailbox, UID and UIDVALIDITY. Returns a body page (4000 characters by default, at most 16000 via textLimit). Continue with textOffset=textPage.nextOffset and expectedRevision=revision until null. Returns draftId, current physical identity, Bcc, byte-free file/image manifests and its revision token. Keep revision for edit_draft or delete_draft expectedRevision. Logical IDs survive server-managed edits and restarts with the same account journal; unresolved APPEND blocks ID resolution. Empty unfinished drafts are supported. Arbitrary HTML, unsupported media, oversized drafts, and disallowed senders are refused.",
 		},
 		async (request) => {
 			const mail = await mailAccess();

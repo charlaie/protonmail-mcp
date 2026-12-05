@@ -13,7 +13,9 @@ export const GetMessageOutputSchema = z.union([
 	ToolErrorSchema,
 ]);
 export const SearchOutputSchema = z.union([
-	SearchPageSchema.and(z.object({ status: z.literal("ok") })),
+	SearchPageSchema.and(
+		z.object({ status: z.literal("ok"), hint: z.string().optional() }),
+	),
 	ToolErrorSchema,
 ]);
 export const BatchGetMessagesOutputSchema = z.union([

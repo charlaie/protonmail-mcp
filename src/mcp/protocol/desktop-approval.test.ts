@@ -51,7 +51,13 @@ function scriptedDialogs() {
 function errorOf(decision: Decision) {
 	assert.equal(decision.kind, "denied");
 	const content = decision.response.structuredContent as {
-		error: { code: string; message: string; retry: string };
+		error: {
+			code: string;
+			message: string;
+			retry: string;
+			reason?: string;
+			retryAfterSeconds?: number;
+		};
 	};
 	return content.error;
 }
@@ -113,6 +119,8 @@ test("an unanswered dialog reports pending and the identical retry collects the 
 	);
 	assert.equal(pending.code, "APPROVAL_PENDING");
 	assert.equal(pending.retry, "safe");
+	assert.equal(pending.reason, "awaiting_user");
+	assert.equal(pending.retryAfterSeconds, 15);
 	assert.match(pending.message, /identical arguments/);
 
 	const other = errorOf(
@@ -123,6 +131,7 @@ test("an unanswered dialog reports pending and the identical retry collects the 
 	);
 	assert.equal(other.code, "APPROVAL_PENDING");
 	assert.match(other.message, /Another desktop approval dialog/);
+	assert.equal(other.reason, "another_dialog_open");
 	assert.equal(opened.length, 1, "one dialog at a time");
 
 	opened[0]?.answer({ kind: "approved" });

@@ -31,14 +31,27 @@ export type DesktopApprovalOptions = {
 	now?: () => number;
 };
 
-function refused(
-	code: "APPROVAL_DENIED" | "APPROVAL_PENDING",
-	message: string,
-) {
-	const retry = code === "APPROVAL_PENDING" ? "safe" : "new_approval";
+type PendingReason = "awaiting_user" | "another_dialog_open";
+
+function refused(message: string) {
 	return {
 		kind: "denied" as const,
-		response: errorResponse(new MailError(code, message, retry)),
+		response: errorResponse(
+			new MailError("APPROVAL_DENIED", message, "new_approval"),
+		),
+	};
+}
+
+/** Pending results say which dialog the agent is waiting on, so retries need no prose parsing. */
+function pendingResponse(reason: PendingReason, message: string) {
+	return {
+		kind: "denied" as const,
+		response: errorResponse(
+			new MailError("APPROVAL_PENDING", message, "safe", {
+				reason,
+				retryAfterSeconds: 15,
+			}),
+		),
 	};
 }
 
@@ -127,12 +140,11 @@ export function withDesktopSendApproval(
 	): SendDecision {
 		if (dialogs.get(key) !== pending)
 			return refused(
-				"APPROVAL_DENIED",
 				"Email not sent. This approval was already used by another call. Inspect the operation before retrying.",
 			);
 		dialogs.delete(key);
 		if (outcome.kind === "approved") return { kind: "approved" };
-		return refused("APPROVAL_DENIED", deniedMessage(outcome));
+		return refused(deniedMessage(outcome));
 	}
 
 	async function requireSendApproval(input: SendApprovalInput) {
@@ -142,8 +154,8 @@ export function withDesktopSendApproval(
 		if (!pending) {
 			const dialogOpen = [...dialogs.values()].some((other) => !other.settled);
 			if (dialogOpen)
-				return refused(
-					"APPROVAL_PENDING",
+				return pendingResponse(
+					"another_dialog_open",
 					"Email not sent. Another desktop approval dialog is still open. Ask the user to answer it, then retry.",
 				);
 			pending = open(input);
@@ -151,8 +163,8 @@ export function withDesktopSendApproval(
 		}
 		const outcome = pending.settled ?? (await waitFor(pending.outcome, waitMs));
 		if (outcome) return decide(key, pending, outcome);
-		return refused(
-			"APPROVAL_PENDING",
+		return pendingResponse(
+			"awaiting_user",
 			"Email not sent yet. An approval dialog is open on the user's desktop. Tell the user to review it, then call this tool again with identical arguments to collect the decision.",
 		);
 	}
