@@ -28,7 +28,10 @@ import { requireServerConfig, type ServerConfig } from "@/config/store.js";
 import { createMailAccess } from "@/mail/access.js";
 import { GetMessageSchema } from "@/mail/identity.js";
 import { withDesktopSendApproval } from "@/mcp/protocol/desktop-approval.js";
-import { platformDialog } from "@/mcp/protocol/desktop-dialog.js";
+import {
+	closeDialogsOnExit,
+	platformDialog,
+} from "@/mcp/protocol/desktop-dialog.js";
 import { createApprovalController } from "@/mcp/protocol/elicitation.js";
 import { createServer } from "@/mcp/server.js";
 import { createToolAccess } from "@/policy/access.js";
@@ -244,6 +247,7 @@ function serve(config: ServerConfig) {
 	const approval = dialog
 		? withDesktopSendApproval(clientApproval, { dialog })
 		: clientApproval;
+	if (dialog) closeDialogsOnExit();
 	serveStdio(
 		() =>
 			createServer({

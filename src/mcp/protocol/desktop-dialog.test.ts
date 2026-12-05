@@ -1,10 +1,14 @@
 import { strict as assert } from "node:assert";
+import { EventEmitter } from "node:events";
 import { readFile, stat } from "node:fs/promises";
 import { test } from "node:test";
 import {
+	closeDialogsOnExit,
+	closeOpenDialogs,
 	dialogSummary,
 	macDialog,
 	platformDialog,
+	runDialogProcess,
 	zenityDialog,
 } from "./desktop-dialog.js";
 
@@ -107,4 +111,30 @@ test("platform support is explicit", () => {
 	assert.equal(typeof platformDialog("linux", { DISPLAY: ":0" }), "function");
 	assert.match(String(platformDialog("linux", {})), /No graphical session/);
 	assert.match(String(platformDialog("win32", {})), /not supported on win32/);
+});
+
+test("open dialog processes are closed when the server stops", async () => {
+	const started = Date.now();
+	const dialog = runDialogProcess("sleep", ["30"]);
+	closeOpenDialogs();
+	await assert.rejects(dialog);
+	assert.ok(Date.now() - started < 5000);
+
+	const events = new EventEmitter();
+	const stdin = new EventEmitter();
+	const exits: number[] = [];
+	closeDialogsOnExit({
+		once: events.once.bind(events),
+		exit: (code?: number) => {
+			exits.push(code ?? 0);
+		},
+		stdin,
+	} as unknown as Parameters<typeof closeDialogsOnExit>[0]);
+	const signalled = runDialogProcess("sleep", ["30"]);
+	events.emit("SIGTERM");
+	assert.deepEqual(exits, [143]);
+	await assert.rejects(signalled);
+	const disconnected = runDialogProcess("sleep", ["30"]);
+	stdin.emit("close");
+	await assert.rejects(disconnected);
 });

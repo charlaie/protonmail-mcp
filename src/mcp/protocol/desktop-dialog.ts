@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { type ChildProcess, execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,13 +33,49 @@ if gave up of theResult then return "timed_out"
 return button returned of theResult
 end run`;
 
-function run(file: string, args: string[]) {
+const openDialogs = new Set<ChildProcess>();
+
+/** Runs one dialog process and tracks it until it exits. */
+export function runDialogProcess(file: string, args: string[]) {
 	return new Promise<{ code: number; stdout: string }>((resolve, reject) => {
-		execFile(file, args, { encoding: "utf8" }, (error, stdout) => {
-			if (error && typeof error.code !== "number") reject(error);
-			else resolve({ code: error ? Number(error.code) : 0, stdout });
-		});
+		const child = execFile(
+			file,
+			args,
+			{ encoding: "utf8" },
+			(error, stdout) => {
+				openDialogs.delete(child);
+				if (error && typeof error.code !== "number") reject(error);
+				else resolve({ code: error ? Number(error.code) : 0, stdout });
+			},
+		);
+		openDialogs.add(child);
 	});
+}
+
+/** Closes dialogs this process opened; a closed dialog counts as a denial. */
+export function closeOpenDialogs() {
+	for (const child of openDialogs) child.kill();
+	openDialogs.clear();
+}
+
+/**
+ * A dialog must not outlive its server: an orphaned dialog could still be
+ * clicked, and its child process would keep a disconnected server alive.
+ */
+export function closeDialogsOnExit(
+	target: Pick<NodeJS.Process, "once" | "exit" | "stdin"> = process,
+) {
+	target.stdin.once("close", closeOpenDialogs);
+	target.once("exit", closeOpenDialogs);
+	for (const [signal, code] of [
+		["SIGTERM", 143],
+		["SIGINT", 130],
+		["SIGHUP", 129],
+	] as const)
+		target.once(signal, () => {
+			closeOpenDialogs();
+			target.exit(code);
+		});
 }
 
 /** A dialog that fits on screen; the full message is one click away. */
@@ -63,7 +99,10 @@ async function withMessageFile<T>(
 }
 
 /** macOS: AppleScript dialog; "View full message" opens a read-only copy in TextEdit. */
-export function macDialog(runner: Run = run, now = Date.now): DesktopDialog {
+export function macDialog(
+	runner: Run = runDialogProcess,
+	now = Date.now,
+): DesktopDialog {
 	return ({ message, timeoutSeconds }) =>
 		withMessageFile(message, async (path) => {
 			const deadline = now() + timeoutSeconds * 1000;
@@ -88,7 +127,7 @@ export function macDialog(runner: Run = run, now = Date.now): DesktopDialog {
 }
 
 /** Linux: zenity shows the full message; Send is enabled only after the checkbox. */
-export function zenityDialog(runner: Run = run): DesktopDialog {
+export function zenityDialog(runner: Run = runDialogProcess): DesktopDialog {
 	return ({ message, timeoutSeconds }) =>
 		withMessageFile(message, async (path) => {
 			const { code } = await runner("zenity", [
