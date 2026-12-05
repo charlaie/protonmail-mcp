@@ -10,6 +10,7 @@ import {
 	getDefaultPolicyFilePath,
 } from "./paths.js";
 import {
+	MissingStoredPasswordError,
 	readServerConfig,
 	requireServerConfig,
 	resolveServerConfig,
@@ -153,9 +154,6 @@ function memoryKeychain() {
 		write: async (account: string, password: string) => {
 			entries.set(account, password);
 		},
-		delete: async (account: string) => {
-			entries.delete(account);
-		},
 	};
 	return { entries, provider: () => keychain };
 }
@@ -168,7 +166,12 @@ test("keychain-backed configs keep the password out of the file and restore it o
 	const path = join(directory, "config.json");
 	const { entries, provider } = memoryKeychain();
 	const config = resolveServerConfig(
-		{ version: 1, bridge: testConfig, credentialStore: "keychain" },
+		{
+			version: 1,
+			bridge: testConfig,
+			credentialStore: "keychain",
+			sendApproval: "desktop",
+		},
 		path,
 	);
 	await saveServerConfig(config, path, provider);
@@ -182,6 +185,17 @@ test("keychain-backed configs keep the password out of the file and restore it o
 	await assert.rejects(
 		requireServerConfig(path, provider),
 		/No Bridge password for bridge@example\.com is in the OS keychain/,
+	);
+	const missing = await readServerConfig(path, provider).catch(
+		(error: unknown) => error,
+	);
+	assert.ok(missing instanceof MissingStoredPasswordError);
+	const recovered = missing.withPassword("re-entered");
+	assert.equal(recovered.bridge.password, "re-entered");
+	assert.deepEqual(
+		{ ...recovered, bridge: { ...recovered.bridge, password: "" } },
+		{ ...config, bridge: { ...config.bridge, password: "" } },
+		"recovery keeps every other setting",
 	);
 	await assert.rejects(
 		requireServerConfig(path, () => "OS keychain storage is not supported."),

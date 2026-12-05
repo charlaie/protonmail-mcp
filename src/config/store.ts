@@ -46,6 +46,34 @@ function requireKeychain(provider: KeychainProvider) {
 	return keychain;
 }
 
+/**
+ * A keychain-backed config whose entry is gone. Setup keeps the rest of the
+ * config and only asks for the password again.
+ */
+export class MissingStoredPasswordError extends Error {
+	constructor(
+		private readonly stored: z.infer<typeof KeychainReferenceSchema>,
+		private readonly path: string,
+	) {
+		super(
+			`No Bridge password for ${stored.bridge.user} is in the OS keychain. Run protonmail-mcp setup --section credentials --config ${JSON.stringify(path)}.`,
+		);
+		this.name = "MissingStoredPasswordError";
+	}
+
+	get account() {
+		return this.stored.bridge.user;
+	}
+
+	/** The saved config with a newly entered password. */
+	withPassword(password: string) {
+		return resolveServerConfig(
+			{ ...this.stored, bridge: { ...this.stored.bridge, password } },
+			this.path,
+		);
+	}
+}
+
 /** Fills in the password of a keychain-backed config before validation. */
 async function withStoredPassword(
 	value: unknown,
@@ -61,9 +89,7 @@ async function withStoredPassword(
 		);
 	const password = await requireKeychain(provider).read(bridge.user);
 	if (password === undefined)
-		throw new Error(
-			`No Bridge password for ${bridge.user} is in the OS keychain. Run protonmail-mcp setup --section credentials --config ${JSON.stringify(path)}.`,
-		);
+		throw new MissingStoredPasswordError(reference.data, path);
 	return { ...reference.data, bridge: { ...bridge, password } };
 }
 

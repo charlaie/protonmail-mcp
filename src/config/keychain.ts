@@ -4,8 +4,6 @@ import { spawn } from "node:child_process";
 export type Keychain = {
 	read(account: string): Promise<string | undefined>;
 	write(account: string, password: string): Promise<void>;
-	/** Removes the entry; an absent entry is not an error. */
-	delete(account: string): Promise<void>;
 };
 
 type Run = (
@@ -76,19 +74,6 @@ export function macKeychain(runner: Run = run): Keychain {
 					`The macOS keychain did not save the password (exit ${code}).`,
 				);
 		},
-		async delete(account) {
-			const { code } = await runner("security", [
-				"delete-generic-password",
-				"-s",
-				SERVICE,
-				"-a",
-				account,
-			]);
-			if (code !== 0 && code !== 44)
-				throw new Error(
-					`The macOS keychain did not remove the password (exit ${code}).`,
-				);
-		},
 	};
 }
 
@@ -118,16 +103,6 @@ export function secretToolKeychain(runner: Run = run): Keychain {
 			if (code !== 0)
 				throw new Error(
 					`The Secret Service did not save the password (exit ${code}).`,
-				);
-		},
-		async delete(account) {
-			const { code } = await runner("secret-tool", [
-				"clear",
-				...attributes(account),
-			]);
-			if (code !== 0)
-				throw new Error(
-					`The Secret Service did not remove the password (exit ${code}).`,
 				);
 		},
 	};

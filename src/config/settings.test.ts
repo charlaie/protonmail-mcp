@@ -126,12 +126,13 @@ test("setup commits a keychain-backed password to the keychain, not the config f
 		write: async (account: string, password: string) => {
 			saved.set(account, password);
 		},
-		delete: async (account: string) => {
-			saved.delete(account);
-		},
 	};
 	await commitSettings(
-		{ ...input, config: { ...input.config, credentialStore: "keychain" } },
+		{
+			...input,
+			config: { ...input.config, credentialStore: "keychain" },
+			storePassword: true,
+		},
 		undefined,
 		() => keychain,
 	);
@@ -139,4 +140,20 @@ test("setup commits a keychain-backed password to the keychain, not the config f
 	assert.ok(!contents.includes(testConfig.password));
 	assert.match(contents, /"credentialStore": "keychain"/);
 	assert.equal(saved.get(testConfig.user), testConfig.password);
+});
+
+test("approval and permission saves never write a possibly stale keychain password", async (t) => {
+	const { input } = await fixture(t, false);
+	await commitSettings(
+		{ ...input, config: { ...input.config, credentialStore: "keychain" } },
+		undefined,
+		() => ({
+			read: async () => undefined,
+			write: async () => {
+				assert.fail("Only credential edits may write the keychain");
+			},
+		}),
+	);
+	const contents = (await readOptionalTextFile(input.configPath)) ?? "";
+	assert.ok(!contents.includes(testConfig.password));
 });

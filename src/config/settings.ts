@@ -39,6 +39,11 @@ export async function commitSettings(
 		policy: ReadPolicy;
 		expectedConfig: string | null;
 		expectedPolicy: string | null;
+		/**
+		 * Only credential edits write the keychain. File snapshots cannot see a
+		 * newer keychain password, so other edits must not restore an old one.
+		 */
+		storePassword?: boolean;
 	},
 	replace: typeof replacePrivateFile = replacePrivateFile,
 	keychain: KeychainProvider = platformKeychain,
@@ -67,7 +72,7 @@ export async function commitSettings(
 			requireStoredPolicyAccount(currentPolicy, account);
 
 			// The keychain entry precedes the file that refers to it.
-			await storeCredentials(config, keychain);
+			if (input.storePassword) await storeCredentials(config, keychain);
 			const stagedConfig = await stagePrivateFile(
 				configPath,
 				serializeServerConfig(config),

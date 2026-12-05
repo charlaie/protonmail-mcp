@@ -15,6 +15,7 @@ import { getDefaultStorage } from "@/config/paths.js";
 import { commitSettings, requirePolicyAccount } from "@/config/settings.js";
 import {
 	type CredentialStore,
+	MissingStoredPasswordError,
 	readServerConfig,
 	resolveServerConfig,
 	type SendApprovalMode,
@@ -73,7 +74,7 @@ export async function runSetupCommand({
 	prompts.intro("Proton Mail MCP setup");
 	const expectedConfig = await readOptionalTextFile(configPath);
 	const loadedConfig = await loadReplaceable(
-		() => readServerConfig(configPath),
+		() => readConfigForSetup(configPath, section),
 		{
 			fallbackWarning: "Invalid configuration.",
 			replacePrompt: "Replace the invalid server configuration?",
@@ -142,13 +143,13 @@ export async function runSetupCommand({
 		policy,
 		expectedConfig,
 		expectedPolicy,
+		storePassword: section !== "permissions",
 	});
 	prompts.log.success(
 		edited
 			? "Configuration and access policy saved. Restart running MCP servers to refresh tool visibility."
 			: "Configuration saved; permissions are unchanged. Restart running MCP servers to apply it.",
 	);
-	await removeReplacedPassword(existing, config);
 
 	await reportMcpStartup(
 		launchSpecification({ configPath, entryPath }),
@@ -157,6 +158,33 @@ export async function runSetupCommand({
 	if (section === "all")
 		await configureClients(configPath, entryPath, serverName);
 	prompts.outro("Setup complete. Keep Bridge running and signed in.");
+}
+
+/**
+ * A missing keychain entry is not an invalid config: credential setup asks
+ * for the password again and keeps storage, approval and other settings.
+ */
+async function readConfigForSetup(configPath: string, section: SetupSection) {
+	try {
+		return await readServerConfig(configPath);
+	} catch (error) {
+		if (
+			!(error instanceof MissingStoredPasswordError) ||
+			(section !== "credentials" && section !== "all")
+		)
+			throw error;
+		prompts.log.warn(
+			`The OS keychain has no Bridge password for ${error.account}. Enter it again; other settings are kept.`,
+		);
+		const password = await answer(
+			prompts.password({
+				message: "Bridge password",
+				validate: (value) =>
+					!value ? "Enter the password shown in Bridge." : undefined,
+			}),
+		);
+		return error.withPassword(password);
+	}
 }
 
 async function loadReplaceable<T>(
@@ -350,24 +378,6 @@ async function chooseSendApproval(
 	return { ...config, sendApproval };
 }
 
-/** Removes a keychain copy the saved config no longer reads. */
-async function removeReplacedPassword(
-	previous: ServerConfig | null,
-	config: ServerConfig,
-) {
-	const account = replacedKeychainAccount(previous, config);
-	const keychain = platformKeychain();
-	if (account === undefined || typeof keychain === "string") return;
-	try {
-		await keychain.delete(account);
-		prompts.log.info("Removed the previous password from the OS keychain.");
-	} catch {
-		prompts.log.warn(
-			`Could not remove the previous password from the OS keychain. Delete the "protonmail-mcp Bridge password" entry for ${account} manually.`,
-		);
-	}
-}
-
 /** Changes only where sends are approved, without revisiting permissions. */
 async function configureApproval(
 	configPath: string,
@@ -429,7 +439,9 @@ function settingsReview(
 		`Bridge password: [hidden], stored in ${config.credentialStore === "keychain" ? "the OS keychain" : "the config file"}`,
 		...(replacedKeychainAccount(previous, config) === undefined
 			? []
-			: ["The previous keychain copy will be removed after saving."]),
+			: [
+					`The keychain entry "protonmail-mcp Bridge password" for ${previous?.bridge.user} stays in place because other configs for this account may use it. Remove it from the OS keychain if none do.`,
+				]),
 	].join("\n");
 }
 
