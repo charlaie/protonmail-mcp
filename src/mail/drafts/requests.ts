@@ -18,6 +18,7 @@ import {
 	withinMediaLimits,
 } from "@/mail/outgoing/media/model.js";
 import { OperationIdSchema } from "@/operations/identity.js";
+import { MailError } from "@/shared/mail-error.js";
 
 const DraftContentSchema = z
 	.object({
@@ -69,21 +70,25 @@ export type GetDraftInput = { draftId: string } | GetMessageInput;
 /** The draft an edit or send acts on: its logical ID or its UID in Drafts. */
 export type DraftTarget =
 	| { draftId: string }
-	| { uid: number; uidValidity: string };
+	| { uid: number; uidValidity: string; mailbox?: string };
 export type EditDraftRequest = DraftPatch & DraftTarget;
 
 /**
  * Some hosts rewrite top-level input unions into free text, so each draft
  * request is one object that accepts exactly one locator form.
  */
-function requireOneDraftLocator(physicalFields: readonly string[]) {
+function requireOneDraftLocator(
+	physicalFields: readonly string[],
+	optionalFields: readonly string[] = [],
+) {
 	const physical = physicalFields.join(", ");
 	return (value: Record<string, unknown>, context: z.RefinementCtx) => {
 		const given = physicalFields.filter((field) => value[field] !== undefined);
+		const optional = optionalFields.some((field) => value[field] !== undefined);
 		const valid =
 			value.draftId === undefined
 				? given.length === physicalFields.length
-				: given.length === 0;
+				: given.length === 0 && !optional;
 		if (!valid)
 			context.addIssue({
 				code: "custom",
@@ -97,14 +102,17 @@ const locatorDescription = (fields: string) =>
 
 export const DraftTargetFields = {
 	draftId: DraftIdSchema.optional(),
+	mailbox: MailboxSchema.optional().describe(
+		"Optional with uid and uidValidity. Must be the configured Drafts mailbox; accepted so an identity from get_draft or create_draft can be passed unchanged.",
+	),
 	uidValidity: UidValiditySchema.optional().describe(locatorDescription("uid")),
 	uid: UidSchema.optional().describe(locatorDescription("uidValidity")),
 };
 
-export const requireDraftTarget = requireOneDraftLocator([
-	"uid",
-	"uidValidity",
-]);
+export const requireDraftTarget = requireOneDraftLocator(
+	["uid", "uidValidity"],
+	["mailbox"],
+);
 
 type DraftTargetInput = z.output<z.ZodObject<typeof DraftTargetFields>>;
 
@@ -113,6 +121,7 @@ export function withDraftTarget<Request extends DraftTargetInput>({
 	draftId,
 	uid,
 	uidValidity,
+	mailbox,
 	...request
 }: Request): Omit<Request, keyof DraftTargetInput> & DraftTarget {
 	return draftId === undefined
@@ -120,6 +129,7 @@ export function withDraftTarget<Request extends DraftTargetInput>({
 				...request,
 				uid: UidSchema.parse(uid),
 				uidValidity: UidValiditySchema.parse(uidValidity),
+				...(mailbox === undefined ? {} : { mailbox }),
 			}
 		: { ...request, draftId };
 }
@@ -129,9 +139,14 @@ export function draftReference(
 	target: DraftTarget,
 	mailbox: string,
 ): GetDraftInput {
-	return "draftId" in target
-		? { draftId: target.draftId }
-		: { mailbox, uid: target.uid, uidValidity: target.uidValidity };
+	if ("draftId" in target) return { draftId: target.draftId };
+	if (target.mailbox !== undefined && target.mailbox !== mailbox)
+		throw new MailError(
+			"INVALID_INPUT",
+			`Drafts are edited, sent and deleted only in the configured Drafts mailbox "${mailbox}"; this UID belongs to "${target.mailbox}".`,
+			"never",
+		);
+	return { mailbox, uid: target.uid, uidValidity: target.uidValidity };
 }
 
 export const EditDraftRequestSchema = DraftPatchSchema.extend(DraftTargetFields)

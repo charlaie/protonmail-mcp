@@ -32,11 +32,19 @@ test("draft locators accept exactly one form and parse to the matching shape", (
 	assert.equal(byId.text, "Changed");
 	const byIdentity = EditDraftRequestSchema.parse({ ...patch, ...physical });
 	assert.equal("draftId" in byIdentity, false);
+	assert.equal("mailbox" in byIdentity, false);
+	const withMailbox = EditDraftRequestSchema.parse({
+		...patch,
+		mailbox: "Drafts",
+		...physical,
+	});
+	assert.equal("mailbox" in withMailbox && withMailbox.mailbox, "Drafts");
 	for (const input of [
 		patch,
 		{ ...patch, draftId, ...physical },
 		{ ...patch, uid: 4 },
-		{ ...patch, mailbox: "Drafts", ...physical },
+		{ ...patch, draftId, mailbox: "Drafts" },
+		{ ...patch, mailbox: "Drafts", uid: 4 },
 	])
 		assert.equal(EditDraftRequestSchema.safeParse(input).success, false);
 

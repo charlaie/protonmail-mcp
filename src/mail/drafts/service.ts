@@ -530,15 +530,13 @@ export function createDraftService(
 		authorize: MailWriteAuthorization;
 	}) {
 		const { request, mailbox, accepts, authorize } = input;
+		const reference = draftReference(request, mailbox);
 		// Replay the original public request before resolving an ID that may now be pending or replaced.
 		const durableRequest = { ...request, mailbox };
 		const previous = await existing(request.operationId, durableRequest);
 		if (previous) return previous;
 
-		const identity = await resolveReference(
-			draftReference(request, mailbox),
-			mailbox,
-		);
+		const identity = await resolveReference(reference, mailbox);
 		return write(
 			{ ...request, ...identity },
 			durableRequest,

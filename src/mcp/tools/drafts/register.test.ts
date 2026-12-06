@@ -320,6 +320,66 @@ test("delete_draft removes only the read revision and reports retries as already
 	assert.equal(retried.status, "already_absent");
 });
 
+test("edit_draft and delete_draft accept the identity get_draft returns, mailbox included", async (t) => {
+	const { callTool, request, imapClient } = await fixture(t);
+	const created = DraftOperationOutputSchema.parse(
+		await callTool("create_draft", {
+			operationId: randomUUID(),
+			subject: "v1",
+		}),
+	);
+	assert.ok("outcome" in created && "identity" in created.outcome);
+	const identity = created.outcome.identity;
+	assert.equal(identity.mailbox, "Drafts");
+	const first = GetDraftOutputSchema.parse(
+		await callTool("get_draft", identity),
+	);
+	assert.ok("revision" in first);
+
+	const wrongMailbox = await callTool("delete_draft", {
+		...identity,
+		mailbox: "INBOX",
+		expectedRevision: first.revision,
+	});
+	assert.match(JSON.stringify(wrongMailbox), /INVALID_INPUT/);
+	const mixed = (
+		await request("tools/call", {
+			name: "delete_draft",
+			arguments: {
+				draftId: first.draftId,
+				mailbox: "Drafts",
+				expectedRevision: first.revision,
+			},
+		})
+	).result as { isError?: boolean };
+	assert.equal(mixed.isError, true);
+	assert.equal(imapClient.mailboxes.get("Drafts")?.length, 1);
+
+	const edited = DraftOperationOutputSchema.parse(
+		await callTool("edit_draft", {
+			...identity,
+			expectedRevision: first.revision,
+			operationId: randomUUID(),
+			subject: "v2",
+		}),
+	);
+	assert.ok("outcome" in edited && "identity" in edited.outcome);
+	assert.equal(edited.outcome.status, "completed");
+	const second = GetDraftOutputSchema.parse(
+		await callTool("get_draft", edited.outcome.identity),
+	);
+	assert.ok("revision" in second);
+	const deleted = DeleteDraftOutputSchema.parse(
+		await callTool("delete_draft", {
+			...edited.outcome.identity,
+			expectedRevision: second.revision,
+		}),
+	);
+	assert.ok("status" in deleted);
+	assert.equal(deleted.status, "deleted");
+	assert.equal(imapClient.mailboxes.get("Drafts")?.length, 0);
+});
+
 test("delete_draft refuses an original that an unfinished edit still holds", async (t) => {
 	const { callTool, imapClient } = await fixture(t);
 	const created = DraftOperationOutputSchema.parse(

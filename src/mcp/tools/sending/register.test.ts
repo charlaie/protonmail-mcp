@@ -590,3 +590,24 @@ test("a pending desktop approval survives separate requests and sends once after
 	assert.equal(sent.outcome.status, "accepted");
 	assert.equal(client.submissions.length, 1);
 });
+
+test("send_draft accepts the Drafts mailbox in its identity and refuses another mailbox", async (t) => {
+	const client = await fixture(t);
+	const pending = parseContinuation(
+		await client.callTool("send_draft", {
+			...identity,
+			mailbox: "Drafts",
+			operationId: randomUUID(),
+		}),
+	);
+	assert.equal(pending.resultType, "input_required");
+	const wrong = await client.callTool("send_draft", {
+		...identity,
+		mailbox: "INBOX",
+		operationId: randomUUID(),
+	});
+	assert.ok(isSpecType.CallToolResult(wrong));
+	assert.equal(wrong.isError, true);
+	assert.match(JSON.stringify(wrong.structuredContent), /INVALID_INPUT/);
+	assert.equal(client.submissions.length, 0);
+});
