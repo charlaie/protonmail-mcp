@@ -25,6 +25,9 @@ export type ImapSession = <T>(
 ) => Promise<T>;
 
 export const MAX_CONCURRENT_IMAP_SESSIONS = 8;
+/** Agents issue reads in parallel, so a burst waits its turn before it is refused. */
+export const MAX_WAITING_IMAP_OPERATIONS = 64;
+const MAX_IMAP_WAIT_MS = 20_000;
 
 type Connection = ImapClient &
 	Pick<ImapFlow, "connect" | "logout" | "close"> & {
@@ -74,8 +77,40 @@ async function endSession(client: Connection, healthy: boolean) {
 export function createImapSession(
 	config: BridgeConfig,
 	factory = createClient,
+	maxWaitMs = MAX_IMAP_WAIT_MS,
 ): ImapSession {
 	let active = 0;
+	const waiting: (() => void)[] = [];
+	const busy = () =>
+		new MailError(
+			"OPERATION_BUSY",
+			"Too many Bridge IMAP operations are active. Wait for one to finish and retry.",
+			"safe",
+		);
+	/** Takes a free slot, or queues until a finishing operation hands its slot over. */
+	function acquire() {
+		if (active < MAX_CONCURRENT_IMAP_SESSIONS) {
+			active++;
+			return;
+		}
+		if (waiting.length >= MAX_WAITING_IMAP_OPERATIONS) throw busy();
+		return new Promise<void>((resolve, reject) => {
+			const proceed = () => {
+				clearTimeout(timer);
+				resolve();
+			};
+			const timer = setTimeout(() => {
+				waiting.splice(waiting.indexOf(proceed), 1);
+				reject(busy());
+			}, maxWaitMs);
+			waiting.push(proceed);
+		});
+	}
+	function release() {
+		const next = waiting.shift();
+		if (next) next();
+		else active--;
+	}
 	const run: ImapSession = async (operation) => {
 		const client = factory(config);
 		let connectionError: Error | undefined;
@@ -106,17 +141,11 @@ export function createImapSession(
 		}
 	};
 	return async (operation) => {
-		if (active >= MAX_CONCURRENT_IMAP_SESSIONS)
-			throw new MailError(
-				"OPERATION_BUSY",
-				"Too many Bridge IMAP operations are active. Wait for one to finish and retry.",
-				"safe",
-			);
-		active++;
+		await acquire();
 		try {
 			return await run(operation);
 		} finally {
-			active--;
+			release();
 		}
 	};
 }

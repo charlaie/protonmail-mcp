@@ -103,7 +103,7 @@ async function fetchDraftSummary(
 	if (!summary.flags?.has("\\Draft"))
 		throw new MailError(
 			"UNSUPPORTED_CONTENT",
-			"This message is not flagged as a draft. Use the reading tools for ordinary messages.",
+			"This message is not flagged as a draft. Read it with get_message.",
 			"never",
 		);
 	if (summary.flags.has("\\Deleted") && !options.allowPendingDeletion)
@@ -151,7 +151,7 @@ function draftMedia(original: ParsedMail) {
 		if (error instanceof MailError) throw error;
 		throw new MailError(
 			"UNSUPPORTED_CONTENT",
-			"Draft attachments or inline images exceed limits or have unsupported metadata. Edit it in Proton Mail.",
+			"Draft attachments or inline images exceed limits or have unsupported metadata. Read its text with get_message; edit or send it in Proton Mail.",
 			"never",
 			{ cause: error },
 		);

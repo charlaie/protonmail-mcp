@@ -1,6 +1,6 @@
 import type { Readable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
-import type { DownloadObject, MessageStructureObject } from "imapflow";
+import type { DownloadObject } from "imapflow";
 import {
 	checkUidValidity,
 	type MessageFilter,
@@ -19,23 +19,11 @@ import {
 	isSafeAttachmentFilename,
 } from "./formats.js";
 import { MAX_ATTACHMENT_BYTES } from "./limits.js";
-import {
-	ATTACHMENT_ID_PATTERN,
-	type GetAttachmentInput,
-	MAX_ATTACHMENT_ID_LENGTH,
-} from "./requests.js";
+import type { GetAttachmentInput } from "./requests.js";
+import { type Attachment, collectAttachments } from "./structure.js";
 
-const MAX_MIME_NODES = 1000;
 const MAX_LISTED_FILENAME_LENGTH = 255;
 const DOWNLOAD_CHUNK_BYTES = 64 * 1024;
-
-type Attachment = {
-	attachmentId: string;
-	filename: string | undefined;
-	contentType: string;
-	size: number | undefined;
-	charset: string | undefined;
-};
 
 type Eligibility =
 	| {
@@ -88,85 +76,6 @@ export type AttachmentContent = GetAttachmentInput & {
 	bytes: Buffer;
 	untrusted: true;
 };
-
-function mimeStructureLimitError() {
-	return new Error("Message MIME structure exceeds the inspection limit.");
-}
-
-function isValidAttachmentId(attachmentId: string) {
-	return (
-		attachmentId.length <= MAX_ATTACHMENT_ID_LENGTH &&
-		ATTACHMENT_ID_PATTERN.test(attachmentId)
-	);
-}
-
-function attachmentPartId(node: MessageStructureObject, isRoot: boolean) {
-	// A single-part message root has no part number; IMAP addresses its body as part 1.
-	const attachmentId = node.part ?? (isRoot ? "1" : undefined);
-	if (attachmentId === undefined || !isValidAttachmentId(attachmentId))
-		throw new Error(
-			"Bridge returned an attachment without a valid part identity.",
-		);
-	return attachmentId;
-}
-
-function attachmentAt(
-	node: MessageStructureObject,
-	isRoot: boolean,
-): Attachment | undefined {
-	const filename =
-		node.dispositionParameters?.filename ?? node.parameters?.name;
-	const isAttachment =
-		node.disposition?.toLowerCase() === "attachment" || filename !== undefined;
-	if (!isAttachment) return undefined;
-
-	return {
-		attachmentId: attachmentPartId(node, isRoot),
-		filename,
-		contentType: node.type.toLowerCase(),
-		size: node.size,
-		charset: node.parameters?.charset,
-	};
-}
-
-function requireUniqueAttachmentIds(attachments: Attachment[]) {
-	const attachmentIds = new Set(
-		attachments.map((attachment) => attachment.attachmentId),
-	);
-	if (attachmentIds.size !== attachments.length)
-		throw new Error("Bridge returned duplicate attachment identities.");
-}
-
-function collectAttachments(structure: MessageStructureObject): Attachment[] {
-	const attachments: Attachment[] = [];
-	const pending = [structure];
-	let visited = 0;
-
-	while (pending.length > 0) {
-		const node = pending.pop();
-		if (!node) break;
-
-		visited += 1;
-		if (visited > MAX_MIME_NODES) throw mimeStructureLimitError();
-
-		const attachment = attachmentAt(node, node === structure);
-		if (attachment) {
-			// Never inspect attachments nested inside an attached message or container.
-			attachments.push(attachment);
-			continue;
-		}
-
-		if (node.type.toLowerCase().startsWith("multipart/")) {
-			const children = node.childNodes ?? [];
-			if (visited + pending.length + children.length > MAX_MIME_NODES)
-				throw mimeStructureLimitError();
-			pending.push(...children.slice().reverse());
-		}
-	}
-
-	requireUniqueAttachmentIds(attachments);
-	return attachments;
-}
 
 function isExtensionAllowed(
 	extension: string | null,

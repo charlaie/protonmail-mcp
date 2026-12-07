@@ -62,6 +62,36 @@ export const MessageViewSchema = MessageSummarySchema.extend({
 	textPage: TextPageSchema,
 });
 
+// Soft hyphens, joiners and zero-width marks: invisible, and legitimate only a few at a time.
+const INVISIBLE_MARKS = "\\u00AD\\u034F\\u180E\\u200B-\\u200D\\u2060\\uFEFF";
+const PADDING_RUN = new RegExp(
+	`[${INVISIBLE_MARKS}][${INVISIBLE_MARKS} \\t\\u00A0\\u2007]*`,
+	"g",
+);
+const INVISIBLE_MARK = new RegExp(`[${INVISIBLE_MARKS}]`, "g");
+const MIN_PADDING_MARKS = 4;
+
+/**
+ * Marketing mail pads its preview line with hundreds of invisible characters,
+ * which would fill a body page with nothing. Shorter runs are kept: emoji
+ * sequences and several scripts need them. Only model-facing text is cleaned;
+ * composition quotes the message as it was written.
+ */
+export function withoutInvisiblePadding(text: string) {
+	return text.replace(PADDING_RUN, (run, offset: number) => {
+		if ((run.match(INVISIBLE_MARK)?.length ?? 0) < MIN_PADDING_MARKS)
+			return run;
+		const before = text[offset - 1];
+		const after = text[offset + run.length];
+		const atEdge =
+			before === undefined ||
+			/\s/.test(before) ||
+			after === undefined ||
+			/[\r\n]/.test(after);
+		return atEdge ? "" : " ";
+	});
+}
+
 function splitsSurrogatePair(text: string, offset: number) {
 	const previous = text.charCodeAt(offset - 1);
 	const current = text.charCodeAt(offset);
@@ -209,6 +239,6 @@ export function messageView(
 			inReplyTo: headers.inReplyTo,
 			references: headers.references,
 		}),
-		...pageText(text, request),
+		...pageText(withoutInvisiblePadding(text), request),
 	};
 }

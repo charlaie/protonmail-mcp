@@ -179,7 +179,7 @@ function contentTypeHeader(
 	);
 	if (hasUnsupportedParameter)
 		throw unsupportedContent(
-			"Attachment MIME parameters are unsupported. Edit this draft in Proton Mail.",
+			"Attachment MIME parameters are unsupported by the draft tools. Read its text with get_message; edit or send it in Proton Mail.",
 		);
 
 	return header.data;
@@ -203,7 +203,7 @@ function inlineAlt(attachment: Attachment, htmlAlts: Map<string, string>) {
 	if (encodedAlt === undefined && htmlAlt !== undefined) return htmlAlt;
 	if (typeof encodedAlt !== "string")
 		throw unsupportedContent(
-			"Inline image metadata is unsupported. Edit this draft in Proton Mail.",
+			"Inline image metadata is unsupported by the draft tools. Read its text with get_message; edit or send it in Proton Mail.",
 		);
 
 	const alt = Buffer.from(encodedAlt, "base64");
@@ -235,7 +235,7 @@ function requireGeneratedHtml(original: ParsedMail, parts: OutgoingPart[]) {
 			: undefined;
 	if (originalHtml !== inlineHtml(draftBodyText(original), parts))
 		throw unsupportedContent(
-			"Arbitrary HTML drafts are unsupported. Edit this draft in Proton Mail.",
+			"Arbitrary HTML drafts are unsupported by the draft tools. Read its text with get_message; edit or send it in Proton Mail.",
 		);
 }
 

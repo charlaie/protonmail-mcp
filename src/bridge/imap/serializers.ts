@@ -119,8 +119,6 @@ export function mailboxSummary(mailbox: ListResponse) {
 		delimiter: mailbox.delimiter,
 		specialUse: mailbox.specialUse,
 		flags: [...mailbox.flags],
-		listed: mailbox.listed,
-		subscribed: mailbox.subscribed,
 		status: mailbox.status,
 	};
 }

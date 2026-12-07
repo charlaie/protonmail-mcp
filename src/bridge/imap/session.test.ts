@@ -9,14 +9,22 @@ import {
 } from "node:tls";
 import { FakeImap, testConfig } from "@/bridge/testing/fixtures.js";
 import { loopbackTlsOptions } from "@/bridge/testing/tls.js";
-import { createImapSession, MAX_CONCURRENT_IMAP_SESSIONS } from "./session.js";
+import {
+	createImapSession,
+	MAX_CONCURRENT_IMAP_SESSIONS,
+	MAX_WAITING_IMAP_OPERATIONS,
+} from "./session.js";
 
-test("IMAP throttles bursts before opening sockets and releases capacity after failures", async () => {
+test("IMAP queues bursts before opening sockets, refuses overflow and stalls, and releases capacity after failures", async () => {
 	let connections = 0;
-	const run = createImapSession(testConfig, () => {
-		connections++;
-		return new FakeImap();
-	});
+	const run = createImapSession(
+		testConfig,
+		() => {
+			connections++;
+			return new FakeImap();
+		},
+		300,
+	);
 	let release = () => {};
 	const hold = new Promise<void>((resolve) => {
 		release = resolve;
@@ -24,13 +32,30 @@ test("IMAP throttles bursts before opening sockets and releases capacity after f
 	const active = Array.from({ length: MAX_CONCURRENT_IMAP_SESSIONS }, () =>
 		run(() => hold),
 	);
+	const stalled = run(async () => "never started");
+	await assert.rejects(stalled, { code: "OPERATION_BUSY", retry: "safe" });
+	assert.equal(
+		connections,
+		MAX_CONCURRENT_IMAP_SESSIONS,
+		"a waiting operation opens no socket",
+	);
+
+	const queued = Array.from({ length: MAX_WAITING_IMAP_OPERATIONS }, () =>
+		run(async () => "ran"),
+	);
 	await assert.rejects(
 		run(async () => {}),
 		{ code: "OPERATION_BUSY", retry: "safe" },
+		"a full queue refuses at once",
 	);
-	assert.equal(connections, MAX_CONCURRENT_IMAP_SESSIONS);
 	release();
 	await Promise.all(active);
+	assert.deepEqual(
+		await Promise.all(queued),
+		queued.map(() => "ran"),
+		"queued operations run once capacity frees up",
+	);
+	connections = 0;
 
 	await assert.rejects(
 		run(async () => {
@@ -43,7 +68,7 @@ test("IMAP throttles bursts before opening sockets and releases capacity after f
 			run(async () => {}),
 		),
 	);
-	assert.equal(connections, 2 * MAX_CONCURRENT_IMAP_SESSIONS + 1);
+	assert.equal(connections, MAX_CONCURRENT_IMAP_SESSIONS + 1);
 });
 
 async function imapFixture(

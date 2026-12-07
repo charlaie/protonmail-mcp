@@ -20,7 +20,6 @@ const ErrorCodeSchema = z.enum([
 	"CONNECTION_FAILED",
 	"INVALID_INPUT",
 	"APPROVAL_DENIED",
-	"APPROVAL_PENDING",
 	"DRAFT_CHANGED",
 	"OPERATION_CONFLICT",
 	"OPERATION_BUSY",
@@ -34,39 +33,19 @@ export const ToolErrorSchema = z.object({
 		code: ErrorCodeSchema,
 		message: z.string(),
 		retry: RetrySchema,
-		reason: z
-			.string()
-			.optional()
-			.describe("Machine-readable cause when one code covers several cases."),
-		retryAfterSeconds: z
-			.number()
-			.int()
-			.positive()
-			.optional()
-			.describe("Suggested wait before a safe retry."),
 	}),
 });
-
-type ErrorDetails = { reason?: string; retryAfterSeconds?: number };
 
 export class MailError extends Error {
 	constructor(
 		readonly code: z.infer<typeof ErrorCodeSchema>,
 		message: string,
 		readonly retry: z.infer<typeof RetrySchema>,
-		options?: ErrorOptions & ErrorDetails,
+		options?: ErrorOptions,
 	) {
 		super(message, options);
 		this.name = "MailError";
-		this.details = {
-			...(options?.reason ? { reason: options.reason } : {}),
-			...(options?.retryAfterSeconds
-				? { retryAfterSeconds: options.retryAfterSeconds }
-				: {}),
-		};
 	}
-
-	readonly details: ErrorDetails;
 }
 
 export function toolError(error: unknown): z.infer<typeof ToolErrorSchema> {
@@ -78,7 +57,6 @@ export function toolError(error: unknown): z.infer<typeof ToolErrorSchema> {
 			code: mailError?.code ?? "OPERATION_FAILED",
 			message,
 			retry: mailError?.retry ?? "never",
-			...mailError?.details,
 		},
 	};
 }

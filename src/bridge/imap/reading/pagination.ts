@@ -5,6 +5,7 @@ import {
 	messageSummary,
 } from "@/bridge/imap/serializers.js";
 import type { ImapClient } from "@/bridge/imap/session.js";
+import { countAttachments } from "@/mail/attachments/structure.js";
 import { GetMessageSchema } from "@/mail/identity.js";
 import { MessageSummarySchema } from "@/mail/message.js";
 import { listPage } from "@/mail/reading/list-page.js";
@@ -64,6 +65,22 @@ async function newestMatches(
 			.slice(0, count);
 	}
 	return newest;
+}
+
+/** Attachment counts for one page; structure is too costly to fetch for every match. */
+async function attachmentCounts(client: ImapClient, uids: number[]) {
+	if (uids.length === 0) return new Map<number, number | undefined>();
+	const fetched = await client.fetchAll(
+		uids,
+		{ uid: true, bodyStructure: true },
+		{ uid: true },
+	);
+	return new Map(
+		fetched.map((message) => [
+			message.uid,
+			countAttachments(message.bodyStructure),
+		]),
+	);
 }
 
 /** Re-scan current matches, retaining only one page plus lookahead in received order. */
@@ -144,10 +161,18 @@ export async function searchMessagePage(input: {
 			messages,
 		};
 	}
-	const summaries = page.map((message) => ({
-		mailbox: request.mailbox,
-		...messageSummary(message, uidValidity),
-	}));
+	const counts = await attachmentCounts(
+		client,
+		page.map(({ uid }) => uid),
+	);
+	const summaries = page.map((message) => {
+		const attachmentCount = counts.get(message.uid);
+		return {
+			mailbox: request.mailbox,
+			...messageSummary(message, uidValidity),
+			...(attachmentCount === undefined ? {} : { attachmentCount }),
+		};
+	});
 	const messages = withinBudget(
 		presentation === "mcp" ? summaries.map(boundedMessage) : summaries,
 	);

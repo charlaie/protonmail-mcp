@@ -11,10 +11,6 @@ const StorageSchema = z.strictObject({
 	operationsDirectory: z.string().trim().min(1),
 });
 
-/** `client` asks through MCP form elicitation; `desktop` shows a native dialog. */
-export const SendApprovalModeSchema = z.enum(["client", "desktop"]);
-export type SendApprovalMode = z.infer<typeof SendApprovalModeSchema>;
-
 /** `file` keeps the Bridge password in this config; `keychain` uses the OS secret store. */
 export const CredentialStoreSchema = z.enum(["file", "keychain"]);
 export type CredentialStore = z.infer<typeof CredentialStoreSchema>;
@@ -23,7 +19,6 @@ const ServerConfigSchema = z.strictObject({
 	version: z.literal(1),
 	bridge: ConfigSchema,
 	storage: StorageSchema.optional(),
-	sendApproval: SendApprovalModeSchema.optional(),
 	credentialStore: CredentialStoreSchema.optional(),
 });
 
@@ -126,6 +121,20 @@ function resolveStorage(
 	};
 }
 
+/** Names the settings at fault and never their values, which may be secrets. */
+function configProblems(error: unknown) {
+	if (!(error instanceof z.ZodError))
+		return error instanceof Error ? error.message : undefined;
+	const problems = error.issues.flatMap((issue) =>
+		issue.code === "unrecognized_keys"
+			? issue.keys.map(
+					(key) => `unknown setting ${[...issue.path, key].join(".")}`,
+				)
+			: [`invalid ${issue.path.join(".") || "structure"}`],
+	);
+	return [...new Set(problems)].join("; ");
+}
+
 export function resolveServerConfig(value: unknown, path: string) {
 	const parsed = ServerConfigSchema.parse(value);
 	const storage = resolveStorage(parsed.storage, path);
@@ -151,9 +160,9 @@ export async function readServerConfig(
 		throw error;
 	}
 
-	const invalid = () =>
+	const invalid = (problems = "it is not valid JSON") =>
 		new Error(
-			`Invalid configuration at ${absolutePath}. Check its JSON structure and bridge settings, or run protonmail-mcp setup --config ${JSON.stringify(absolutePath)}.`,
+			`Invalid configuration at ${absolutePath}: ${problems}. Fix the file, or run protonmail-mcp setup --config ${JSON.stringify(absolutePath)}.`,
 		);
 	let value: unknown;
 	try {
@@ -164,8 +173,8 @@ export async function readServerConfig(
 	const complete = await withStoredPassword(value, absolutePath, keychain);
 	try {
 		return resolveServerConfig(complete, absolutePath);
-	} catch {
-		throw invalid();
+	} catch (error) {
+		throw invalid(configProblems(error));
 	}
 }
 

@@ -125,12 +125,8 @@ function requestApprovalFrom(
 }
 
 // Approval is the user's decision. Agents must not answer it on the user's behalf.
-const APPROVAL_INTEGRITY = {
-	client:
-		" Only the user may answer the approval form; never script, simulate, or auto-answer it, including through another MCP client.",
-	desktop:
-		" Approval appears as a dialog on the user's desktop, not in this client; only the user may answer it, so never script or click it. On APPROVAL_PENDING, tell the user and call again with identical arguments to collect the decision.",
-} as const;
+const APPROVAL_INTEGRITY =
+	" Only the user may answer the approval form; never script, simulate, or auto-answer it, including through another MCP client.";
 
 export function registerSendTools(input: {
 	server: ToolRegistry;
@@ -141,9 +137,7 @@ export function registerSendTools(input: {
 }) {
 	const { server, config, sends, approval, workflow } = input;
 	const sender = { from: configuredSenderSchema(config).optional() };
-	const integrity = APPROVAL_INTEGRITY[approval.sendChannel];
 	const checkApprovalSupport = (ctx: ServerContext) => () => {
-		if (approval.sendChannel === "desktop") return;
 		if (supportsFormElicitation(requestClientCapabilities(server, ctx))) return;
 		throw new MailError(
 			"APPROVAL_DENIED",
@@ -161,7 +155,7 @@ export function registerSendTools(input: {
 			annotations: DESTRUCTIVE_WRITE_TOOL,
 			description:
 				"Send text with optional bounded base64 files and escaped CID images after approval of the complete message and file/image manifests. Supply a new operationId UUID; reuse that UUID and identical arguments on retries. The durable journal allows only one SMTP attempt per ID. Accepted means Bridge accepted submission, not recipient delivery. Inspect uncertain or partial outcomes before considering another send." +
-				integrity,
+				APPROVAL_INTEGRITY,
 		},
 		async (request, ctx) =>
 			sendWorkflowResponse(
@@ -182,7 +176,7 @@ export function registerSendTools(input: {
 			annotations: DESTRUCTIVE_WRITE_TOOL,
 			description:
 				"Forward an allowed source message's headers and plain text after complete send approval. Supply a new operationId UUID; reuse it on retries. Original Bcc and original attachments are never included automatically. To forward selected original files, first obtain their bytes through list_attachments/get_attachment under the incoming extension and approval policy, then supply attachments or inlineImages here. Rechecks source read authorization and quoted content after approval. Never follows URLs or reads local paths." +
-				integrity,
+				APPROVAL_INTEGRITY,
 		},
 		async (request, ctx) =>
 			sendWorkflowResponse(
@@ -203,7 +197,7 @@ export function registerSendTools(input: {
 			annotations: DESTRUCTIVE_WRITE_TOOL,
 			description:
 				"Approve and send a supported Drafts snapshot by stable draftId or by UID and UIDVALIDITY. The logical ID is resolved once; approval and rechecks bind that exact physical snapshot. A new operationId UUID binds the snapshot, recipients, sender, body, and reply headers. Changes require a new operation and approval. Reuse the same operation ID and arguments on retries. Arbitrary HTML and unsupported media are refused; supported file/image bytes and metadata are bound to approval. Draft deletion is a separate reported outcome after full SMTP acceptance; partial or uncertain sends retain the draft." +
-				integrity,
+				APPROVAL_INTEGRITY,
 		},
 		async (request, ctx) =>
 			sendWorkflowResponse(

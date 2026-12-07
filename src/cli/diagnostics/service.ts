@@ -2,10 +2,10 @@ import { createImapService, type ImapService } from "@/bridge/imap/service.js";
 import { verifySmtpConnection } from "@/bridge/smtp/submission.js";
 import type { LaunchSpecification } from "@/cli/clients/configuration.js";
 import type { ServerConfig } from "@/config/store.js";
-import { platformDialog } from "@/mcp/protocol/desktop-dialog.js";
 import { createOperationJournal } from "@/operations/journal.js";
 import { readPolicyStatus } from "@/policy/enforcement.js";
 import { loadReadPolicy } from "@/policy/store.js";
+import { ToolNameSchema } from "@/policy/tools.js";
 import { safeErrorMessage } from "@/shared/errors.js";
 import { checkMcpStartup } from "./mcp.js";
 
@@ -128,14 +128,11 @@ export async function diagnoseServer(
 		checkMcp,
 	);
 	results.push(credentialCheck(config));
-	results.push(sendApprovalCheck(config));
 	results.push({
 		check: "client compatibility",
 		status: "unverified",
 		message:
-			config.sendApproval === "desktop"
-				? "In your selected client, confirm that attachment approval forms display and attachments are exposed as files. Sends are approved in a desktop dialog. This command cannot verify the app's UI."
-				: "In your selected client, confirm that approval forms display complete messages and that attachments are exposed as files. This command cannot verify the app's UI.",
+			"In your selected client, confirm that approval forms display complete messages and that attachments are exposed as files. This command cannot verify the app's UI.",
 	});
 	return results;
 }
@@ -151,33 +148,6 @@ export function credentialCheck(
 			config.credentialStore === "keychain"
 				? "The Bridge password is read from the OS keychain, not the config file."
 				: "The Bridge password is stored in the config file. Run protonmail-mcp setup --section credentials to move it to the OS keychain.",
-	};
-}
-
-/** Reports where sends are approved; the dialog itself is never shown here. */
-export function sendApprovalCheck(
-	config: Pick<ServerConfig, "sendApproval">,
-	dialog: ReturnType<typeof platformDialog> = platformDialog(),
-): DiagnosticResult {
-	if (config.sendApproval !== "desktop")
-		return {
-			check: "send approval",
-			status: "passed",
-			message:
-				'Sends are approved in MCP client forms. Any MCP client can answer them; set sendApproval to "desktop" if agents can run code.',
-		};
-	if (typeof dialog === "string")
-		return {
-			check: "send approval",
-			status: "failed",
-			message: dialog,
-			fix: 'Run the server in a desktop session or set sendApproval to "client".',
-		};
-	return {
-		check: "send approval",
-		status: "passed",
-		message:
-			"Sends are approved in a desktop dialog opened by the server. The dialog itself was not shown.",
 	};
 }
 
@@ -214,7 +184,11 @@ async function checkPolicy(
 	if (!policy || status !== "ok")
 		throw new Error(`Access policy status: ${status}.`);
 
-	const grants = `${policy.allowedTools.length} tool grants; policy matches this Bridge account.`;
+	// Tools added by an upgrade stay hidden until granted, so name what is off.
+	const ungranted = ToolNameSchema.options.filter(
+		(tool) => !policy.allowedTools.includes(tool),
+	);
+	const grants = `${policy.allowedTools.length} tool grants; policy matches this Bridge account.${ungranted.length ? ` Not granted: ${ungranted.join(", ")}.` : ""}`;
 	if (!mailboxes) return `${grants} Mailbox existence could not be verified.`;
 
 	const selectable = new Set(

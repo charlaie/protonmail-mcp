@@ -142,7 +142,7 @@ test("setup commits a keychain-backed password to the keychain, not the config f
 	assert.equal(saved.get(testConfig.user), testConfig.password);
 });
 
-test("approval and permission saves never write a possibly stale keychain password", async (t) => {
+test("permission saves never write a possibly stale keychain password", async (t) => {
 	const { input } = await fixture(t, false);
 	await commitSettings(
 		{ ...input, config: { ...input.config, credentialStore: "keychain" } },

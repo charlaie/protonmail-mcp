@@ -14,6 +14,7 @@ import type { GetThreadInput } from "@/bridge/imap/reading/requests.js";
 import { messageSummary } from "@/bridge/imap/serializers.js";
 import type { ImapClient } from "@/bridge/imap/session.js";
 import type { MessageContent } from "@/mail/message.js";
+import { withoutInvisiblePadding } from "@/mail/reading/view.js";
 import {
 	bridgeThreadIdentity,
 	normalizeThreadId,
@@ -351,16 +352,13 @@ async function readThreadBodies(
 		}
 
 		const result = await readMessage(client, message, accepts, cache);
-		if (
-			result.kind === "found" &&
-			result.value.text.length <= remainingCharacters
-		) {
-			remainingCharacters -= result.value.text.length;
-			messages.push({
-				...message,
-				text: result.value.text,
-				bodyStatus: "included",
-			});
+		const text =
+			result.kind === "found"
+				? withoutInvisiblePadding(result.value.text)
+				: undefined;
+		if (text !== undefined && text.length <= remainingCharacters) {
+			remainingCharacters -= text.length;
+			messages.push({ ...message, text, bodyStatus: "included" });
 			continue;
 		}
 

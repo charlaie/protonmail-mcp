@@ -27,12 +27,6 @@ import { getConfigFilePath } from "@/config/paths.js";
 import { requireServerConfig, type ServerConfig } from "@/config/store.js";
 import { createMailAccess } from "@/mail/access.js";
 import { GetMessageSchema } from "@/mail/identity.js";
-import { withDesktopSendApproval } from "@/mcp/protocol/desktop-approval.js";
-import {
-	closeDialogsOnExit,
-	platformDialog,
-} from "@/mcp/protocol/desktop-dialog.js";
-import { createApprovalController } from "@/mcp/protocol/elicitation.js";
 import { createServer } from "@/mcp/server.js";
 import { createToolAccess } from "@/policy/access.js";
 import { safeErrorMessage } from "@/shared/errors.js";
@@ -60,7 +54,6 @@ const SetupSectionSchema = z.enum([
 	"all",
 	"credentials",
 	"permissions",
-	"approval",
 	"client",
 ]);
 
@@ -86,7 +79,7 @@ function usage() {
 		"",
 		"Options:",
 		`  --config <path>                          Default: ${getConfigFilePath()}`,
-		"  --section <all|credentials|permissions|approval|client>  Setup section",
+		"  --section <all|credentials|permissions|client>  Setup section",
 		"  --name <name>                            Client entry name; default protonmail",
 		"  --output <path>                          Save a new client configuration snippet",
 		"  --install <path>                         Preview and merge into a client config after confirmation",
@@ -230,32 +223,13 @@ function formatDiagnostic(result: DiagnosticResult) {
 	return `${summary}\n  Fix: ${result.fix}`;
 }
 
-/** Desktop approval never falls back to client forms on an unsupported desktop. */
-function sendApprovalDialog(config: ServerConfig) {
-	if (config.sendApproval !== "desktop") return undefined;
-	const dialog = platformDialog();
-	if (typeof dialog === "string")
-		throw new Error(
-			`sendApproval is "desktop", but ${dialog} Run the server in a desktop session or set sendApproval to "client".`,
-		);
-	return dialog;
-}
-
 function serve(config: ServerConfig) {
-	const dialog = sendApprovalDialog(config);
-	// One controller per process keeps pending approvals across server instances.
-	const clientApproval = createApprovalController();
-	const approval = dialog
-		? withDesktopSendApproval(clientApproval, { dialog })
-		: clientApproval;
-	if (dialog) closeDialogsOnExit();
 	serveStdio(
 		() =>
 			createServer({
 				config: config.bridge,
 				policyFile: config.storage.policyFile,
 				operationsDirectory: config.storage.operationsDirectory,
-				approval,
 			}),
 		{
 			onerror: () =>

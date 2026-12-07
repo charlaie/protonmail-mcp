@@ -35,6 +35,14 @@ export const MessageSummarySchema = z.object({
 	date: z.iso.datetime().optional(),
 	flags: z.array(z.string()),
 	size: z.number().optional(),
+	attachmentCount: z
+		.number()
+		.int()
+		.nonnegative()
+		.optional()
+		.describe(
+			"Attachments that list_attachments would report. Absent when the message structure was not inspected.",
+		),
 	omitted: OmittedEntriesSchema.optional(),
 });
 const MessageBodySchema = MessageSummarySchema.extend({

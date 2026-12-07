@@ -81,7 +81,7 @@ export function registerDraftTools(input: {
 			outputSchema: DraftOperationOutputSchema,
 			annotations: ADDITIVE_WRITE_TOOL,
 			description:
-				"Create a plain-text reply or reply-all using allowed source reads, Reply-To, own aliases, and reply headers. Never copies original Bcc or sends mail. Supply an operationId UUID; identical retries return the durable operation without creating another reply. Requires Drafts access.",
+				"Create a plain-text reply or reply-all using allowed source reads, Reply-To, own aliases, and reply headers. The body is only your text; the original message is not quoted. Recipients, subject and sender are derived from the original, so read them back with get_draft. Never copies original Bcc or sends mail. Supply an operationId UUID; identical retries return the durable operation without creating another reply. Requires Drafts access.",
 		},
 		async (request) => draftOperationResponse(await workflow.reply(request)),
 	);
@@ -107,7 +107,7 @@ export function registerDraftTools(input: {
 			outputSchema: GetDraftOutputSchema,
 			annotations: READ_ONLY_TOOL,
 			description:
-				"Read a policy-authorized draft by stable draftId or by mailbox, UID and UIDVALIDITY. Returns a body page (4000 characters by default, at most 16000 via textLimit). Continue with textOffset=textPage.nextOffset and expectedRevision=revision until null. Returns draftId, current physical identity, Bcc, byte-free file/image manifests and its revision token. Keep revision for edit_draft or delete_draft expectedRevision. Logical IDs survive server-managed edits and restarts with the same account journal; unresolved APPEND blocks ID resolution. Empty unfinished drafts are supported. Arbitrary HTML, unsupported media, oversized drafts, and disallowed senders are refused.",
+				"Read a policy-authorized draft by stable draftId or by mailbox, UID and UIDVALIDITY. Returns a body page (4000 characters by default, at most 16000 via textLimit). Continue with textOffset=textPage.nextOffset and expectedRevision=revision until null. Returns draftId, current physical identity, Bcc, byte-free file/image manifests and its revision token. Keep revision for edit_draft or delete_draft expectedRevision. Logical IDs survive server-managed edits and restarts with the same account journal; unresolved APPEND blocks ID resolution. Empty unfinished drafts are supported. Arbitrary HTML, unsupported media, oversized drafts, and disallowed senders are refused. Drafts written in Proton Mail usually contain such HTML: read their text with get_message.",
 		},
 		async (request) => {
 			const mail = await mailAccess();

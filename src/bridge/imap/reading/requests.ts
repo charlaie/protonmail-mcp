@@ -71,7 +71,7 @@ export const SearchMessagesSchema = z
 			.min(1)
 			.max(100)
 			.default(10)
-			.describe("Maximum number of newest matching messages per page."),
+			.describe("Newest matching messages per page, 1 to 100."),
 	})
 	.refine(
 		(input) => !input.since || !input.before || input.since < input.before,
@@ -100,7 +100,7 @@ export const GetThreadSchema = z.object({
 		.min(1)
 		.max(100)
 		.default(10)
-		.describe("Maximum number of related messages to return."),
+		.describe("Related messages to return, 1 to 100."),
 	includeText: z
 		.boolean()
 		.default(false)

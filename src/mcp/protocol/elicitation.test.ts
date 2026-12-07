@@ -133,9 +133,31 @@ async function runSendApprovalChecks() {
 	const macStart = approvedToken.lastIndexOf(".") + 1;
 	const replacement = approvedToken[macStart] === "A" ? "B" : "A";
 	const tamperedToken = `${approvedToken.slice(0, macStart)}${replacement}${approvedToken.slice(macStart + 1)}`;
-	await assert.rejects(
-		controller.verifyRequestState(tamperedToken, context()),
-		/mac/,
+	const tamperedFlow = await issuedApproval(controller, requestSend(original));
+	const tampered = await requestSend(
+		original,
+		context({
+			inputResponses: acceptedSend,
+			requestState: await controller.verifyRequestState(
+				tamperedToken,
+				context(),
+			),
+		}),
+	);
+	assert.equal(tampered.kind, "denied", "a forged state never approves");
+	assert.match(JSON.stringify(tampered.response), /expired or after/);
+	assert.equal(
+		(
+			await requestSend(
+				original,
+				context({
+					inputResponses: acceptedSend,
+					requestState: tamperedFlow.state,
+				}),
+			)
+		).kind,
+		"approved",
+		"the genuine state still approves afterwards",
 	);
 
 	const attachmentFlow = await issuedApproval(controller, requestAttachment());

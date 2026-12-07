@@ -412,3 +412,20 @@ test("delete_draft refuses an original that an unfinished edit still holds", asy
 	assert.match(JSON.stringify(refused), /OPERATION_CONFLICT/);
 	assert.equal(imapClient.mailboxes.get("Drafts")?.length, 2);
 });
+
+test("a draft written in Proton Mail is refused by get_draft with a pointer to get_message, which reads it", async (t) => {
+	const { callTool, imapClient } = await fixture(t);
+	const rich = fixtureMessage(5);
+	rich.source = Buffer.from(
+		"From: sender@example.com\r\nContent-Type: text/html\r\n\r\n<div>Written <b>elsewhere</b></div>",
+	);
+	rich.size = rich.source.length;
+	imapClient.mailboxes.set("Drafts", [rich]);
+	const identity = { mailbox: "Drafts", uid: 5, uidValidity: "7" };
+
+	const refused = JSON.stringify(await callTool("get_draft", identity));
+	assert.match(refused, /UNSUPPORTED_CONTENT/);
+	assert.match(refused, /Read its text with get_message/);
+	const read = JSON.stringify(await callTool("get_message", identity));
+	assert.match(read, /Written elsewhere/);
+});

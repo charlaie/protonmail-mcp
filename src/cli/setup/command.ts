@@ -18,12 +18,9 @@ import {
 	MissingStoredPasswordError,
 	readServerConfig,
 	resolveServerConfig,
-	type SendApprovalMode,
 	type ServerConfig,
 } from "@/config/store.js";
-import { platformDialog } from "@/mcp/protocol/desktop-dialog.js";
 import { loadReadPolicy } from "@/policy/store.js";
-import type { ToolName } from "@/policy/tools.js";
 import { readOptionalTextFile } from "@/shared/private-file.js";
 import { configureClients } from "./client.js";
 import { configureConnection, verifyConnection } from "./connection.js";
@@ -38,12 +35,7 @@ import {
 	validatedText,
 } from "./prompts.js";
 
-type SetupSection =
-	| "all"
-	| "credentials"
-	| "permissions"
-	| "approval"
-	| "client";
+type SetupSection = "all" | "credentials" | "permissions" | "client";
 type Storage = ServerConfig["storage"];
 type ConfiguredPolicy = Awaited<ReturnType<typeof configurePermissions>>;
 
@@ -91,14 +83,6 @@ export async function runSetupCommand({
 		await configureClients(configPath, entryPath, serverName);
 		return;
 	}
-	if (section === "approval") {
-		if (!existing)
-			throw new Error(
-				"Configure this account first with protonmail-mcp setup.",
-			);
-		await configureApproval(configPath, existing, expectedConfig);
-		return;
-	}
 	if (section === "permissions" && !existing)
 		throw new Error(
 			"Configure Bridge credentials first with protonmail-mcp setup.",
@@ -110,7 +94,6 @@ export async function runSetupCommand({
 		configPath,
 		section,
 		storage,
-		sendApproval: existing?.sendApproval,
 		credentialStore: existing?.credentialStore,
 		bridge: existing?.bridge,
 		verify: dependencies.verifyConnection ?? verifyConnection,
@@ -123,7 +106,7 @@ export async function runSetupCommand({
 	const chosen = await choosePolicy(section, connection.config, mailboxes);
 	if (!chosen) return;
 	const { policy, edited } = chosen;
-	const config = await chooseSendApproval(section, connection.config, policy);
+	const { config } = connection;
 
 	heading("Review");
 	prompts.note(
@@ -162,7 +145,7 @@ export async function runSetupCommand({
 
 /**
  * A missing keychain entry is not an invalid config: credential setup asks
- * for the password again and keeps storage, approval and other settings.
+ * for the password again and keeps storage and other settings.
  */
 async function readConfigForSetup(configPath: string, section: SetupSection) {
 	try {
@@ -236,12 +219,11 @@ async function connectToBridge(input: {
 	configPath: string;
 	section: SetupSection;
 	storage: Storage;
-	sendApproval: SendApprovalMode | undefined;
 	credentialStore: CredentialStore | undefined;
 	bridge: BridgeConfig | undefined;
 	verify: typeof verifyConnection;
 }): Promise<VerifiedConnection | null> {
-	const { configPath, section, storage, sendApproval, verify } = input;
+	const { configPath, section, storage, verify } = input;
 	let { credentialStore } = input;
 	let bridge = input.bridge;
 	if (
@@ -258,7 +240,7 @@ async function connectToBridge(input: {
 	while (true) {
 		if (!bridge) throw new Error("Bridge credentials are missing.");
 		const config = resolveServerConfig(
-			{ version: 1, bridge, storage, sendApproval, credentialStore },
+			{ version: 1, bridge, storage, credentialStore },
 			resolve(configPath),
 		);
 		try {
@@ -329,92 +311,6 @@ async function choosePolicy(
 	};
 }
 
-const SEND_TOOLS: readonly ToolName[] = [
-	"send_email",
-	"send_draft",
-	"forward_email",
-];
-
-const SEND_APPROVAL_LABELS: Record<SendApprovalMode, string> = {
-	client: "approval form in the MCP client",
-	desktop: "desktop dialog shown by this server",
-};
-
-/**
- * Client forms can be answered by any program that speaks MCP, including one
- * an agent writes. The desktop dialog is opened and read by the server itself.
- */
-async function chooseSendApproval(
-	section: SetupSection,
-	config: ServerConfig,
-	policy: ConfiguredPolicy,
-): Promise<ServerConfig> {
-	const sends = policy.allowedTools.some((tool) => SEND_TOOLS.includes(tool));
-	if (section === "credentials" || !sends) return config;
-	heading("Send approval");
-	const dialog = platformDialog();
-	const sendApproval = await answer(
-		prompts.select<SendApprovalMode>({
-			message: "Where should you approve each email before it is sent?",
-			initialValue: config.sendApproval ?? "client",
-			options: [
-				{
-					value: "client",
-					label: "In the MCP client",
-					hint: "The client shows an approval form. Any MCP client can answer it, including one an agent writes.",
-				},
-				...(typeof dialog === "string"
-					? []
-					: [
-							{
-								value: "desktop" as const,
-								label: "Desktop dialog",
-								hint: "This server opens a native dialog that MCP clients cannot answer. Recommended when agents can run code.",
-							},
-						]),
-			],
-		}),
-	);
-	return { ...config, sendApproval };
-}
-
-/** Changes only where sends are approved, without revisiting permissions. */
-async function configureApproval(
-	configPath: string,
-	existing: ServerConfig,
-	expectedConfig: string | null,
-) {
-	const policyFile = existing.storage.policyFile;
-	const expectedPolicy = await readOptionalTextFile(policyFile);
-	const policy = await loadReadPolicy(policyFile);
-	requirePolicyAccount(policy, existing.bridge.user);
-	if (!policy)
-		throw new Error(
-			"Configure permissions first with protonmail-mcp setup --section permissions.",
-		);
-	const config = await chooseSendApproval("approval", existing, policy);
-	if (config === existing) {
-		prompts.outro(
-			"No sending tools are granted, so there is no send approval to configure.",
-		);
-		return;
-	}
-	if (config.sendApproval === existing.sendApproval) {
-		prompts.outro("Send approval is unchanged. Nothing was saved.");
-		return;
-	}
-	await commitSettings({
-		configPath,
-		config,
-		policy,
-		expectedConfig,
-		expectedPolicy,
-	});
-	prompts.outro(
-		`Send approval saved: ${SEND_APPROVAL_LABELS[config.sendApproval ?? "client"]}. Restart running MCP servers to apply it.`,
-	);
-}
-
 function settingsReview(
 	policy: ConfiguredPolicy,
 	configPath: string,
@@ -423,15 +319,9 @@ function settingsReview(
 	permissionsEdited: boolean,
 ) {
 	const { storage } = config;
-	const sends = policy.allowedTools.some((tool) => SEND_TOOLS.includes(tool));
 	return [
 		...(permissionsEdited ? [] : ["Permissions (unchanged):"]),
 		permissionReview(policy),
-		...(sends
-			? [
-					`Send approval: ${SEND_APPROVAL_LABELS[config.sendApproval ?? "client"]}`,
-				]
-			: []),
 		"",
 		`Server configuration: ${resolve(configPath)}`,
 		`Policy: ${storage.policyFile}`,

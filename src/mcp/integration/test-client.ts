@@ -11,6 +11,7 @@ import {
 	type McpServer,
 	PROTOCOL_VERSION_META_KEY,
 } from "@modelcontextprotocol/server";
+import { z } from "zod";
 
 export type TestProtocolVersion = "2025-11-25" | "2026-07-28";
 
@@ -47,15 +48,81 @@ export async function createTestClient(
 			? statelessRequestSender(t, factory, options)
 			: await sessionRequestSender(t, factory, options);
 
+	const conforms = advertisedOutputChecker(request);
+
 	return {
 		request,
 		callTool: async (
 			name: string,
 			args: object,
 			continuation: Continuation = {},
-		) =>
-			(await request("tools/call", { name, arguments: args, ...continuation }))
-				.result,
+		) => {
+			const { result } = await request("tools/call", {
+				name,
+				arguments: args,
+				...continuation,
+			});
+			await conforms(name, result);
+			return result;
+		},
+	};
+}
+
+/**
+ * Strict clients reject structured content that does not match the output
+ * schema from tools/list, extra keys included, so every test call checks it.
+ */
+function advertisedOutputChecker(request: SendRequest) {
+	let schemas: Promise<Map<string, z.ZodType>> | undefined;
+	const load = async () => {
+		const { result } = await request("tools/list", {});
+		const tools = z
+			.object({
+				tools: z.array(
+					z.looseObject({ name: z.string(), outputSchema: z.unknown() }),
+				),
+			})
+			.parse(result).tools;
+		return new Map(
+			tools.flatMap((tool) =>
+				tool.outputSchema === undefined
+					? []
+					: [
+							[
+								tool.name,
+								z.fromJSONSchema(
+									tool.outputSchema as Parameters<typeof z.fromJSONSchema>[0],
+								),
+							] as const,
+						],
+			),
+		);
+	};
+
+	return async (name: string, result: unknown) => {
+		// Continuations carry no content; protocol-level input errors are text only.
+		const called = z
+			.looseObject({
+				content: z.array(z.unknown()),
+				structuredContent: z.unknown(),
+				isError: z.boolean().optional(),
+			})
+			.safeParse(result).data;
+		if (!called) return;
+		schemas ??= load();
+		const schema = (await schemas).get(name);
+		if (called.structuredContent === undefined) {
+			if (schema && !called.isError)
+				throw new Error(
+					`${name} advertises an output schema but returned no structured content.`,
+				);
+			return;
+		}
+		const checked = schema?.safeParse(called.structuredContent);
+		if (checked && !checked.success)
+			throw new Error(
+				`${name} returned structured content outside its advertised output schema: ${z.prettifyError(checked.error)}`,
+			);
 	};
 }
 

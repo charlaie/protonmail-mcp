@@ -118,31 +118,26 @@ test("missing or invalid config gives repair instructions without disclosing cre
 	await assert.rejects(requireServerConfig(path), (error: unknown) => {
 		assert.ok(error instanceof Error);
 		assert.match(error.message, /Invalid configuration/);
+		assert.match(error.message, /invalid bridge\.host/);
 		assert.ok(!error.message.includes("secret-value"));
 		return true;
 	});
+	await writeFile(
+		path,
+		JSON.stringify({ version: 1, bridge: testConfig, sendApproval: "desktop" }),
+	);
+	await assert.rejects(
+		requireServerConfig(path),
+		/unknown setting sendApproval.*setup.*--config/,
+		"a removed setting is named so it can be deleted",
+	);
 });
 
-test("send approval mode persists and rejects unknown channels", async (t) => {
-	const directory = await mkdtemp(
-		join(tmpdir(), "protonmail-config-approval-"),
-	);
-	t.after(() => rm(directory, { recursive: true, force: true }));
-	const path = join(directory, "config.json");
-	const config = resolveServerConfig(
-		{ version: 1, bridge: testConfig, sendApproval: "desktop" },
-		path,
-	);
-	await saveServerConfig(config, path);
-	assert.equal((await requireServerConfig(path)).sendApproval, "desktop");
-	assert.equal(
-		resolveServerConfig({ version: 1, bridge: testConfig }, path).sendApproval,
-		undefined,
-	);
+test("a config that names a removed setting is refused", () => {
 	assert.throws(() =>
 		resolveServerConfig(
-			{ version: 1, bridge: testConfig, sendApproval: "auto" },
-			path,
+			{ version: 1, bridge: testConfig, sendApproval: "desktop" },
+			"/tmp/config.json",
 		),
 	);
 });
@@ -170,7 +165,6 @@ test("keychain-backed configs keep the password out of the file and restore it o
 			version: 1,
 			bridge: testConfig,
 			credentialStore: "keychain",
-			sendApproval: "desktop",
 		},
 		path,
 	);

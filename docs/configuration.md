@@ -20,7 +20,6 @@ The version 1 server config contains `bridge` settings and optional `storage` pa
     "policyFile": "read-policy.json",
     "operationsDirectory": "send-operations"
   },
-  "sendApproval": "client",
   "credentialStore": "file"
 }
 ```
@@ -55,7 +54,7 @@ Every profile for an account should use the same exact Bridge username and the s
 
 Keep the full journal as it grows. Deleting old operation rows or claims can undo replay protection.
 
-Run `protonmail-mcp doctor --json` to monitor the journal. Doctor verifies the expected SQLite schema and runs a full integrity check. The journal result reports `storage.fileBytes` for the main SQLite file and `storage.availableBytes` for free space available on its filesystem. Track these values over time to budget space for the journal and its backups.
+Doctor's permissions result names the tools the policy does not grant. Tools added by an upgrade stay hidden from clients until you grant them with `protonmail-mcp setup --section permissions`. Run `protonmail-mcp doctor --json` to monitor the journal. Doctor verifies the expected SQLite schema and runs a full integrity check. The journal result reports `storage.fileBytes` for the main SQLite file and `storage.availableBytes` for free space available on its filesystem. Track these values over time to budget space for the journal and its backups.
 
 The journal result also reports `unresolved.drafts`, `unresolved.sends`, and `unresolved.inbox` using the same criteria as the recovery tools. A count indicates available recovery records. It can include sends waiting for approval and operations still running. Review the records before retrying a write.
 
@@ -63,14 +62,7 @@ Before recording a new operation or dispatch claim, the server verifies the jour
 
 ## What approval and policy protect
 
-Send approval and the access policy constrain an agent that acts through this server's MCP tools. Each send needs a single-use approval bound to its exact content, and the server rechecks grants immediately before writing.
-
-`sendApproval` chooses where you approve sends. Change it alone with `protonmail-mcp setup --section approval`:
-
-- `"client"` (default): the MCP client shows an approval form. The server cannot see who answered it, so any program that can act as an MCP client can answer it, including one an agent writes. Use clients that show the form to you, and do not let agents write or run their own MCP clients against this server.
-- `"desktop"`: the server opens a native dialog itself (AppleScript on macOS, `zenity` on Linux with a graphical session) and ignores approval forms from clients. The dialog shows the message summary; on macOS, **View full message** opens the complete text, and Linux shows it in full with a review checkbox. Deny is the default button, and the dialog counts as denied after five minutes. If the agent's tool call returns `APPROVAL_PENDING` before you answer, the agent repeats the identical call to collect your decision; each approval sends once. Only one dialog is open at a time. Stopping or disconnecting the server closes its open dialog, which counts as a denial. The server refuses to start in desktop mode where no dialog can be shown. Windows is not supported yet.
-
-Desktop approval stops an MCP client from approving its own sends. It does not stop software that can control your desktop. On macOS, keep Accessibility permission away from terminals and apps that agents run in, because that permission lets a program click dialog buttons.
+Send approval and the access policy constrain an agent that acts through this server's MCP tools. Each send needs a single-use approval bound to its exact content, and the server rechecks grants immediately before writing. You approve in a form that your MCP client shows; the server sends nothing to a client that cannot show one. The server cannot see who answered the form: any program that can act as an MCP client can answer it. Use clients that show the form to you, and do not let agents write or run their own MCP clients against this server.
 
 `credentialStore` chooses where the Bridge password lives. `"file"` (the default for existing configs) keeps it in `bridge.password`. `"keychain"` keeps it in the macOS login keychain or the Linux Secret Service (`secret-tool`) under the service `protonmail-mcp Bridge password` and your Bridge username, and the config file omits `bridge.password`. Setup offers the keychain where one is available, keeps an existing config's storage by default, and moves the password when you change the setting; switching back to the file leaves the keychain entry in place, because other configs for the same account may use it. If setup finds the keychain entry missing, it asks for the password again and keeps the other settings. Only credential setup writes the keychain. The password is passed to the keychain tools on standard input, never as a command-line argument. If the keychain entry is missing, the server refuses to start and names the setup command that restores it.
 
@@ -126,7 +118,7 @@ Match `bridge.imapConnectionMode` and `bridge.smtpConnectionMode` to the respect
 
 Certificate verification can be disabled only for literal loopback IPs or `localhost`, which is pinned to `127.0.0.1`. Remote hosts require `bridge.tlsRejectUnauthorized: true` and a trusted certificate. A remote self-signed certificate must be explicitly trusted, for example through Node's `NODE_EXTRA_CA_CERTS`.
 
-Each running MCP server allows eight active IMAP sessions, including connections being opened or closed. A request that would open a ninth session returns a retryable `OPERATION_BUSY` before connecting. Wait for an active request to finish and retry using the same operation ID for a write.
+Each running MCP server allows eight active IMAP sessions, including connections being opened or closed. Further requests wait their turn without connecting, so a client can issue reads in parallel. A request that waits 20 seconds, or arrives while 64 others are waiting, returns a retryable `OPERATION_BUSY`. Wait for an active request to finish and retry using the same operation ID for a write.
 
 ## Client integration
 

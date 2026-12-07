@@ -62,9 +62,6 @@ async function mailboxesWithReadPolicy(
 	});
 }
 
-const EMPTY_TEXT_SEARCH_HINT =
-	"No messages matched. Text filters match literal substrings, so the sender may have used other words. Try from with since/before instead, then classify candidates with batch_get_messages.";
-
 export function registerReadTools(input: {
 	server: ToolRegistry;
 	imap: MailboxLister;
@@ -73,6 +70,14 @@ export function registerReadTools(input: {
 	mailAccess: () => Promise<MailAccess>;
 }) {
 	const { server, imap, account, policyFile, mailAccess } = input;
+	// Guidance names a follow-up tool only when this session lists it.
+	const candidateReader = (["batch_get_messages", "get_message"] as const).find(
+		(tool) => server.offers(tool),
+	);
+	const classify = candidateReader
+		? ` and classify the candidates with ${candidateReader}`
+		: "";
+	const emptyTextSearchHint = `No messages matched. Text filters match literal substrings, so the sender may have used other words. Try from with since/before instead${classify}.`;
 
 	server.registerTool(
 		"list_mailboxes",
@@ -103,8 +108,7 @@ export function registerReadTools(input: {
 		"search_messages",
 		{
 			title: "Search messages",
-			description:
-				"Search allowed Proton Bridge mailboxes. Returns newest allowed messages by received date with descending UID ties, 10 per page by default. The messages array is capped at 64 KiB, so pages may contain fewer results than requested. Summary address lists are capped at 20 entries; omitted reports left-out counts. projection=ids returns complete mailbox/UID/UIDVALIDITY references only. Sender policy applies to both projections. Follow nextCursor with identical arguments to continue; null ends the search. Cursors expire after 15 minutes and reset on restart or policy change; omit cursor to restart. New arrivals after the first page are excluded, deletions disappear. Bodies and attachments are omitted. Text filters match literal substrings, so a topic word the sender never used finds nothing; when a topic search is empty, search by from and a date range instead and classify the candidates with batch_get_messages. Run protonmail-mcp setup to configure access.",
+			description: `Search allowed Proton Bridge mailboxes. Returns newest allowed messages by received date with descending UID ties, 10 per page by default. The messages array is capped at 64 KiB, so pages may contain fewer results than requested. Summary address lists are capped at 20 entries; omitted reports left-out counts. projection=ids returns complete mailbox/UID/UIDVALIDITY references only. Sender policy applies to both projections. Follow nextCursor with identical arguments to continue; null ends the search. Cursors expire after 15 minutes and reset on restart or policy change; omit cursor to restart. New arrivals after the first page are excluded, deletions disappear. Bodies and attachments are omitted. Text filters match literal substrings, so a topic word the sender never used finds nothing; when a topic search is empty, search by from and a date range instead${classify}. Summaries include attachmentCount when Bridge reports the message structure. Run protonmail-mcp setup to configure access.`,
 			inputSchema: SearchMessagesSchema,
 			outputSchema: SearchOutputSchema,
 			annotations: READ_ONLY_TOOL,
@@ -117,7 +121,7 @@ export function registerReadTools(input: {
 			return jsonResponse({
 				status: "ok",
 				...page,
-				...(textFiltered && empty ? { hint: EMPTY_TEXT_SEARCH_HINT } : {}),
+				...(textFiltered && empty ? { hint: emptyTextSearchHint } : {}),
 			});
 		},
 	);

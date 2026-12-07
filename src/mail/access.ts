@@ -113,7 +113,7 @@ export async function createMailAccess(
 		if (!canReadMailbox(policy, mailbox))
 			throw new MailError(
 				"POLICY_DENIED",
-				`Mailbox ${mailbox} is not allowed by the read policy. Run protonmail-mcp setup to change access.`,
+				`Mailbox ${mailbox} is not allowed by the read policy. list_mailboxes shows the exact paths and which ones are allowed. Run protonmail-mcp setup to change access.`,
 				"configure",
 			);
 	}

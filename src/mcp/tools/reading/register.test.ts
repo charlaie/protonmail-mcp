@@ -621,7 +621,99 @@ test("an empty text-filtered search suggests the sender and date fallback", asyn
 	};
 	assert.match(
 		(await search({ subject: "order" })).hint ?? "",
-		/from with since\/before/,
+		/from with since\/before instead and classify the candidates with batch_get_messages\./,
 	);
 	assert.equal((await search({ from: "shop@example.com" })).hint, undefined);
+});
+
+test("search summaries and message reads report how many attachments a message has", async (t) => {
+	const { client, fake } = await fixture(t, ["search_messages", "get_message"]);
+	const newest = fake.mailboxes.get("INBOX")?.at(-1);
+	assert.ok(newest);
+	newest.bodyStructure = {
+		type: "multipart/mixed",
+		childNodes: [
+			{ type: "text/plain", part: "1", size: 7 },
+			{
+				type: "application/pdf",
+				part: "2",
+				size: 12,
+				disposition: "attachment",
+				dispositionParameters: { filename: "invoice.pdf" },
+			},
+		],
+	};
+	const response = await client.callTool("search_messages", {
+		mailbox: "INBOX",
+		limit: 2,
+	});
+	assert.ok(isSpecType.CallToolResult(response));
+	const page = SearchOutputSchema.parse(response.structuredContent);
+	assert.ok(page.status === "ok" && page.projection === "summary");
+	assert.deepEqual(
+		page.messages.map((message) => message.attachmentCount),
+		[1, undefined],
+		"an uninspected structure reports no count",
+	);
+	const read = await client.callTool("get_message", {
+		mailbox: "INBOX",
+		uid: newest.uid,
+		uidValidity: page.messages[0]?.uidValidity,
+	});
+	assert.ok(isSpecType.CallToolResult(read));
+	const message = GetMessageOutputSchema.parse(read.structuredContent);
+	assert.ok("attachmentCount" in message);
+	assert.equal(message.attachmentCount, 1);
+});
+
+test("message and thread bodies omit invisible preview padding", async (t) => {
+	const { client, fake } = await fixture(t, ["get_message", "get_thread"]);
+	const padding = "\u034F \u200C \u00A0".repeat(300);
+	fake.mailboxes.set("INBOX", [
+		fixtureMessage(1, { text: `Preview line ${padding}\r\nActual body` }),
+	]);
+	const identity = { mailbox: "INBOX", uid: 1, uidValidity: "7" };
+	const read = await client.callTool("get_message", identity);
+	assert.ok(isSpecType.CallToolResult(read));
+	const message = GetMessageOutputSchema.parse(read.structuredContent);
+	assert.ok("text" in message);
+	assert.equal(message.text.trim(), "Preview line \nActual body");
+	assert.equal(message.textPage.totalChars, message.text.length);
+
+	const threaded = await client.callTool("get_thread", {
+		...identity,
+		includeText: true,
+	});
+	assert.ok(isSpecType.CallToolResult(threaded));
+	assert.ok(!/[\u034F\u200C]/.test(JSON.stringify(threaded.structuredContent)));
+});
+
+test("search guidance names no reading tool when the session offers none", async (t) => {
+	const { client } = await fixture(t, ["search_messages"]);
+	const { result: listed } = await client.request("tools/list", {});
+	assert.ok(!/batch_get_messages|get_message/.test(JSON.stringify(listed)));
+	const response = await client.callTool("search_messages", {
+		mailbox: "INBOX",
+		starred: true,
+		subject: "order",
+	});
+	assert.ok(isSpecType.CallToolResult(response));
+	const page = SearchOutputSchema.parse(response.structuredContent);
+	assert.ok(page.status === "ok");
+	assert.match(page.hint ?? "", /since\/before instead\.$/);
+});
+
+test("search guidance names only a reading tool this session offers", async (t) => {
+	const { client } = await fixture(t, ["search_messages", "get_message"]);
+	const { result: listed } = await client.request("tools/list", {});
+	assert.ok(!JSON.stringify(listed).includes("batch_get_messages"));
+	const response = await client.callTool("search_messages", {
+		mailbox: "INBOX",
+		starred: true,
+		subject: "order",
+	});
+	assert.ok(isSpecType.CallToolResult(response));
+	const page = SearchOutputSchema.parse(response.structuredContent);
+	assert.ok(page.status === "ok");
+	assert.match(page.hint ?? "", /classify the candidates with get_message\./);
 });

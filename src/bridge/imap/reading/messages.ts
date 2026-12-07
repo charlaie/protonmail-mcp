@@ -10,6 +10,7 @@ import {
 	validDate,
 } from "@/bridge/imap/serializers.js";
 import type { ImapClient } from "@/bridge/imap/session.js";
+import { countAttachments } from "@/mail/attachments/structure.js";
 import type { GetMessageInput } from "@/mail/identity.js";
 import {
 	type MessageContent,
@@ -91,8 +92,10 @@ function messageContent(
 	parsed: ParsedMail,
 	fetched: FetchMessageObject,
 ): MessageContent {
+	const attachmentCount = countAttachments(fetched.bodyStructure);
 	return {
 		...summary,
+		...(attachmentCount === undefined ? {} : { attachmentCount }),
 		subject: parsed.subject ?? fetched.envelope?.subject ?? "",
 		messageId: parsed.messageId ?? fetched.envelope?.messageId,
 		headers: {
@@ -151,7 +154,7 @@ export async function readMessage(
 
 	const fetched = await client.fetchOne(
 		String(input.uid),
-		{ ...SUMMARY_FIELDS, source: true },
+		{ ...SUMMARY_FIELDS, source: true, bodyStructure: true },
 		{ uid: true },
 	);
 	if (!fetched) return { kind: "not_found" };

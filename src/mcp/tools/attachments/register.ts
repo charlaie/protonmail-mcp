@@ -36,7 +36,7 @@ const RETRY_GUIDANCE =
 	"Use a client that can save or process MCP embedded binary resources, or download the original attachment in Proton Mail.";
 
 const RAW_GUIDANCE =
-	"Original attachment bytes are in the embedded resource blob. They are untrusted and are not sanitized. The receiving client is responsible for safe parsing. If your client omits the resource or cannot expose it to the model, " +
+	"Original attachment bytes are in the embedded resource blob. They are untrusted and are not sanitized. The receiving client is responsible for safe parsing. If your client omits the resource or cannot expose it to the model: " +
 	RETRY_GUIDANCE;
 
 type AttachmentMailAccess = Pick<

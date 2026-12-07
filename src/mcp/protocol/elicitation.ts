@@ -51,6 +51,14 @@ const ApprovalStateSchema = z.object({
 
 type ApprovalState = z.infer<typeof ApprovalStateSchema>;
 
+/**
+ * Stands in for a request state that failed verification. The handler then
+ * answers with a tool error the caller can act on; the SDK would otherwise
+ * reject the whole request with a bare protocol error.
+ */
+const UNVERIFIED_STATE = { purpose: "unverified" } as const;
+const UnverifiedStateSchema = z.object({ purpose: z.literal("unverified") });
+
 type ApprovalRequest =
 	| { purpose: "send_email"; input: SendApprovalInput }
 	| { purpose: "read_attachment"; input: AttachmentApprovalInput };
@@ -60,6 +68,7 @@ type ApprovalPrompt = {
 	request: InputRequest;
 	isAccepted: (ctx: ServerContext) => boolean;
 	deniedMessage: string;
+	expiredMessage: string;
 };
 
 type ApprovalDecision =
@@ -75,8 +84,6 @@ type AttachmentApprovalDecision =
 	  };
 
 export type ApprovalController = {
-	/** Where send approval is answered: the MCP client's form, or a native dialog. */
-	sendChannel: "client" | "desktop";
 	requireSendApproval(
 		input: SendApprovalInput,
 		ctx: ServerContext,
@@ -85,14 +92,12 @@ export type ApprovalController = {
 		input: AttachmentApprovalInput,
 		ctx: ServerContext,
 	): Promise<AttachmentApprovalDecision>;
-	verifyRequestState: RequestStateCodec<ApprovalState>["verify"];
+	verifyRequestState: (
+		...args: Parameters<RequestStateCodec<ApprovalState>["verify"]>
+	) => Promise<ApprovalState | typeof UNVERIFIED_STATE>;
 };
 
-/** Every field that approval binds, in the order a reviewer reads them. */
-export function sendApprovalMessage({
-	operationId,
-	message,
-}: SendApprovalInput) {
+function sendApprovalMessage({ operationId, message }: SendApprovalInput) {
 	const lines = [
 		"Approve sending this Proton Mail email?",
 		`Operation: ${operationId}`,
@@ -155,6 +160,8 @@ function approvalPrompt(request: ApprovalRequest): ApprovalPrompt {
 					)?.approve_send === true,
 				deniedMessage:
 					"Email not sent. Approval was absent, expired, changed, or already consumed. Request a new approval from the user; never answer it on their behalf.",
+				expiredMessage:
+					"Email not sent. The approval was answered after it expired or after the server restarted; approvals last ten minutes. Call again with the same operationId and arguments to ask the user again; never answer it on their behalf.",
 			};
 		case "read_attachment":
 			return {
@@ -171,6 +178,8 @@ function approvalPrompt(request: ApprovalRequest): ApprovalPrompt {
 					)?.approve_attachment === true,
 				deniedMessage:
 					"Attachment not downloaded. Approval was absent, expired, changed, or already consumed.",
+				expiredMessage:
+					"Attachment not downloaded. The approval was answered after it expired or after the server restarted; approvals last ten minutes. Call again to ask the user again.",
 			};
 		default: {
 			const exhaustive: never = request;
@@ -179,11 +188,11 @@ function approvalPrompt(request: ApprovalRequest): ApprovalPrompt {
 	}
 }
 
-function deniedDecision(prompt: ApprovalPrompt): ApprovalDecision {
+function deniedDecision(message: string): ApprovalDecision {
 	return {
 		kind: "denied",
 		response: errorResponse(
-			new MailError("APPROVAL_DENIED", prompt.deniedMessage, "new_approval"),
+			new MailError("APPROVAL_DENIED", message, "new_approval"),
 		),
 	};
 }
@@ -257,7 +266,8 @@ export function createApprovalController(): ApprovalController {
 		ctx: ServerContext,
 	): Promise<ApprovalDecision> {
 		const prompt = approvalPrompt(request);
-		const state = ApprovalStateSchema.safeParse(ctx.mcpReq.requestState()).data;
+		const echoed = ctx.mcpReq.requestState();
+		const state = ApprovalStateSchema.safeParse(echoed).data;
 		const wasPending = consumeNonce(state);
 		const response = inputResponse(ctx.mcpReq.inputResponses, prompt.key);
 
@@ -270,12 +280,17 @@ export function createApprovalController(): ApprovalController {
 			prompt.isAccepted(ctx) &&
 			wasPending &&
 			stateMatchesRequest(state, request);
-		return approved ? { kind: "approved" } : deniedDecision(prompt);
+		if (approved) return { kind: "approved" };
+		return deniedDecision(
+			UnverifiedStateSchema.safeParse(echoed).success
+				? prompt.expiredMessage
+				: prompt.deniedMessage,
+		);
 	}
 
 	return {
-		sendChannel: "client",
-		verifyRequestState: codec.verify,
+		verifyRequestState: (state, ctx) =>
+			codec.verify(state, ctx).catch(() => UNVERIFIED_STATE),
 		requireSendApproval: (input, ctx) =>
 			requireApproval({ purpose: "send_email", input }, ctx),
 		async requireAttachmentApproval(input, ctx) {

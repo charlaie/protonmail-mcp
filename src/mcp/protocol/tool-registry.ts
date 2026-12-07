@@ -33,6 +33,11 @@ export class ToolRegistry {
 		return this.mcp.server;
 	}
 
+	/** Whether this session lists the tool, so guidance never names a hidden one. */
+	offers(name: ToolName) {
+		return this.access.visible(name);
+	}
+
 	registerTool<Input, Output>(
 		name: ToolName,
 		config: ToolConfig<Input, Output>,

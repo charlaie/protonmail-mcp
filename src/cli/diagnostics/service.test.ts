@@ -10,11 +10,7 @@ import { resolveServerConfig } from "@/config/store.js";
 import { createOperationJournal } from "@/operations/journal.js";
 import { createReadPolicy } from "@/policy/schema.js";
 import { saveReadPolicy } from "@/policy/store.js";
-import {
-	connectionFailureMessage,
-	diagnoseServer,
-	sendApprovalCheck,
-} from "./service.js";
+import { connectionFailureMessage, diagnoseServer } from "./service.js";
 
 test("doctor authenticates without mail mutations and reports client UI as unverified", async (t) => {
 	const directory = await mkdtemp(join(tmpdir(), "protonmail-doctor-"));
@@ -54,6 +50,12 @@ test("doctor authenticates without mail mutations and reports client UI as unver
 		0,
 	);
 	assert.equal(results.at(-1)?.status, "unverified");
+	const permissions = results.find(({ check }) => check === "permissions");
+	assert.match(
+		permissions && "message" in permissions ? permissions.message : "",
+		/Not granted: .*delete_draft.*send_email/,
+		"tools an upgrade added are named until they are granted",
+	);
 	const journalResult = results.find(({ check }) => check === "journal");
 	assert.ok(journalResult?.status === "passed" && journalResult.storage);
 	const { path } = createOperationJournal(
@@ -112,28 +114,5 @@ test("doctor reports independent failures with fixes and redacts credentials", a
 			testConfig.password,
 		),
 		"Unexpected [redacted]",
-	);
-});
-
-test("doctor reports the send approval channel and an unusable desktop dialog", () => {
-	const dialog = async () => ({ kind: "denied" as const });
-	const client = sendApprovalCheck({}, dialog);
-	assert.equal(client.status, "passed");
-	assert.match(
-		"message" in client ? client.message : "",
-		/Any MCP client can answer/,
-	);
-	assert.equal(
-		sendApprovalCheck({ sendApproval: "desktop" }, dialog).status,
-		"passed",
-	);
-	const headless = sendApprovalCheck(
-		{ sendApproval: "desktop" },
-		"No graphical session is available.",
-	);
-	assert.equal(headless.status, "failed");
-	assert.match(
-		"fix" in headless ? headless.fix : "",
-		/sendApproval to "client"/,
 	);
 });
