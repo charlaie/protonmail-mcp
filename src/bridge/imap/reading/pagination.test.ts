@@ -13,7 +13,7 @@ import { MailError } from "@/shared/mail-error.js";
 import { createSearchCursorCodec, SEARCH_CURSOR_TTL_MS } from "./cursor.js";
 import type { allowAllMessages } from "./messages.js";
 import { searchMessagePage } from "./pagination.js";
-import { SearchMessagesSchema } from "./requests.js";
+import { MAX_SEARCH_CURSOR_CHARS, SearchMessagesSchema } from "./requests.js";
 
 function fixture() {
 	const client = new FakeImap();
@@ -333,26 +333,181 @@ test("UIDVALIDITY reset requires a restart; later arrivals are excluded and dele
 	);
 });
 
-test("all-denied and empty searches have no cursor or denied counts", async () => {
+test("all-denied searches report withheld counts, including text-filtered ones", async () => {
 	const { context } = fixture();
+	const request = SearchMessagesSchema.parse({
+		mailbox: "INBOX",
+		projection: "ids",
+	});
 	const page = await searchMessagePage({
 		...context,
 		accepts: () => false,
-		request: SearchMessagesSchema.parse({
-			mailbox: "INBOX",
-			projection: "ids",
-		}),
+		request,
 	});
-	assert.deepEqual(page, { projection: "ids", messages: [], nextCursor: null });
-	context.client.mailboxes.set("INBOX", []);
-	assert.deepEqual(
-		await searchMessagePage({
+	assert.deepEqual(page, {
+		projection: "ids",
+		messages: [],
+		nextCursor: null,
+		withheld: { senderPolicy: 431 },
+	});
+	for (const filter of [
+		{ query: "invoice" },
+		{ from: "denied@example.com" },
+		{ to: "someone@example.com" },
+		{ subject: "secret" },
+	]) {
+		const filtered = await searchMessagePage({
 			...context,
-			request: SearchMessagesSchema.parse({
-				mailbox: "INBOX",
-				projection: "ids",
-			}),
-		}),
-		page,
+			accepts: () => false,
+			request: { ...request, ...filter },
+		});
+		assert.ok(filtered.withheld?.senderPolicy, JSON.stringify(filter));
+		assert.deepEqual(filtered.messages, []);
+	}
+	context.client.mailboxes.set("INBOX", []);
+	assert.deepEqual(await searchMessagePage({ ...context, request }), {
+		projection: "ids",
+		messages: [],
+		nextCursor: null,
+	});
+});
+
+test("every page reports the same sender-policy count and counts allowed new arrivals", async () => {
+	const { context, messages } = fixture();
+	const request = SearchMessagesSchema.parse({ mailbox: "INBOX", limit: 100 });
+	const denied = messages.filter(
+		(message) => message.envelope?.from?.[0]?.address === "denied@example.com",
+	).length;
+	const first = await searchMessagePage({ ...context, request });
+	assert.deepEqual(first.withheld, { senderPolicy: denied });
+	assert.ok(first.nextCursor);
+	context.client.mailboxes.set("INBOX", [
+		...messages,
+		fixtureMessage(1001),
+		fixtureMessage(1002, { sender: "denied@example.com" }),
+	]);
+	const second = await searchMessagePage({
+		...context,
+		request: { ...request, cursor: first.nextCursor },
+	});
+	assert.deepEqual(second.withheld, {
+		senderPolicy: denied,
+		newArrivals: 1,
+	});
+	assert.equal(
+		second.messages.some(({ uid }) => uid > 1000),
+		false,
 	);
+});
+
+test("several mailboxes merge newest first with per-mailbox identities and cursors", async () => {
+	const { context } = fixture();
+	const at = (
+		uid: number,
+		seconds: number,
+		sender = "trusted@example.com",
+	) => ({
+		...fixtureMessage(uid, { sender }),
+		internalDate: new Date(seconds * 1000),
+	});
+	context.client.mailboxes.set("INBOX", [
+		at(1, 10),
+		at(2, 30),
+		at(3, 50),
+		at(4, 70, "denied@example.com"),
+	]);
+	context.client.mailboxes.set("Archive", [at(1, 20), at(2, 30), at(9, 60)]);
+	context.client.mailboxes.set("Empty", []);
+	const accepts = (
+		mailbox: string,
+		message: Parameters<typeof allowAllMessages>[1],
+	) =>
+		message.senderEmails.includes("trusted@example.com") &&
+		["INBOX", "Archive", "Empty"].includes(mailbox);
+	const request = SearchMessagesSchema.parse({
+		mailboxes: ["INBOX", "Empty", "Archive", "INBOX"],
+		limit: 2,
+	});
+	const seen: string[] = [];
+	let cursor: string | undefined;
+	let pages = 0;
+	do {
+		const page = await searchMessagePage({
+			...context,
+			accepts,
+			request: { ...request, cursor },
+		});
+		pages++;
+		assert.ok(page.projection === "summary");
+		assert.deepEqual(page.withheld, { senderPolicy: 1 });
+		seen.push(...page.messages.map(({ mailbox, uid }) => `${mailbox}:${uid}`));
+		cursor = page.nextCursor ?? undefined;
+	} while (cursor && pages < 10);
+	assert.deepEqual(
+		seen,
+		["Archive:9", "INBOX:3", "INBOX:2", "Archive:2", "Archive:1", "INBOX:1"],
+		"equal dates fall back to descending UID, then request order",
+	);
+	assert.equal(pages, 3);
+
+	const single = await searchMessagePage({
+		...context,
+		accepts,
+		request: SearchMessagesSchema.parse({ mailbox: "Archive", limit: 2 }),
+	});
+	assert.ok(single.nextCursor);
+	const listed = await searchMessagePage({
+		...context,
+		accepts,
+		request: {
+			...SearchMessagesSchema.parse({ mailboxes: ["Archive"], limit: 2 }),
+			cursor: single.nextCursor,
+		},
+	});
+	assert.deepEqual(
+		listed.messages.map(({ uid }) => uid),
+		[1],
+		"a one-entry list is the same search as mailbox",
+	);
+	await assert.rejects(
+		searchMessagePage({
+			...context,
+			accepts,
+			request: { ...request, cursor: single.nextCursor },
+		}),
+		(error: unknown) =>
+			error instanceof MailError && error.code === "INVALID_INPUT",
+		"a cursor is bound to its mailbox list",
+	);
+});
+
+test("a search names either one mailbox or a list", () => {
+	for (const input of [
+		{},
+		{ mailbox: "INBOX", mailboxes: ["Archive"] },
+		{ mailboxes: [] },
+		{ mailboxes: Array.from({ length: 26 }, (_, index) => `Box-${index}`) },
+	])
+		assert.equal(SearchMessagesSchema.safeParse(input).success, false);
+});
+
+test('a cursor over the most mailboxes "allowed" searches stays within the cursor limit', () => {
+	const codec = createSearchCursorCodec();
+	const binding = "f".repeat(64);
+	const token = codec.encode({
+		version: 3,
+		binding,
+		mailboxes: Array.from({ length: 100 }, () => [
+			"9".repeat(20),
+			4_294_967_295,
+		]),
+		after: { time: -8_640_000_000_000_000, uid: 4_294_967_295, mailbox: 99 },
+		expiresAt: 8_640_000_000_000_000,
+	});
+	assert.ok(token.length <= MAX_SEARCH_CURSOR_CHARS, String(token.length));
+	assert.equal(
+		SearchMessagesSchema.safeParse({ mailbox: "INBOX", cursor: token }).success,
+		true,
+	);
+	assert.equal(codec.decode({ token, binding }).mailboxes.length, 100);
 });

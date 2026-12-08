@@ -4,9 +4,12 @@ import type {
 	ReadResult,
 } from "@/bridge/imap/reading/messages.js";
 import type { SearchPresentation } from "@/bridge/imap/reading/pagination.js";
-import type {
-	GetThreadInput,
-	SearchMessagesInput,
+import {
+	ALLOWED_MAILBOXES,
+	type GetThreadInput,
+	MAX_ALLOWED_SEARCH_MAILBOXES,
+	type SearchMessagesInput,
+	searchMailboxes,
 } from "@/bridge/imap/reading/requests.js";
 import type { ImapService } from "@/bridge/imap/service.js";
 import type { AttachmentMetadata } from "@/mail/attachments/incoming.js";
@@ -291,12 +294,40 @@ export async function createMailAccess(
 		);
 	}
 
+	/** Every selectable mailbox the policy allows, in a stable path order. */
+	async function searchableAllowedMailboxes() {
+		const selectable = new Set(await imap.listSelectableMailboxes());
+		const mailboxes = [...new Set(policy.allowedMailboxes)]
+			.filter((mailbox) => selectable.has(mailbox))
+			.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+		if (mailboxes.length === 0)
+			throw new MailError(
+				"POLICY_DENIED",
+				"The read policy allows no selectable mailbox to search. Run protonmail-mcp setup to change access.",
+				"configure",
+			);
+		if (mailboxes.length > MAX_ALLOWED_SEARCH_MAILBOXES)
+			throw new MailError(
+				"INVALID_INPUT",
+				`The read policy allows ${mailboxes.length} selectable mailboxes, more than the ${MAX_ALLOWED_SEARCH_MAILBOXES} that mailboxes: "allowed" searches. Search a list of up to 25 paths from list_mailboxes instead.`,
+				"safe",
+			);
+		return mailboxes;
+	}
+
 	async function searchMessages(
 		input: SearchMessagesInput,
 		presentation?: SearchPresentation,
 	) {
-		requireMailbox(input.mailbox);
-		return imap.searchMessages(input, accepts, policyFingerprint, presentation);
+		if (input.mailboxes === ALLOWED_MAILBOXES)
+			return imap.searchMessages(input, accepts, policyFingerprint, {
+				presentation,
+				allowedMailboxes: await searchableAllowedMailboxes(),
+			});
+		for (const mailbox of searchMailboxes(input)) requireMailbox(mailbox);
+		return imap.searchMessages(input, accepts, policyFingerprint, {
+			presentation,
+		});
 	}
 
 	async function getMessage(

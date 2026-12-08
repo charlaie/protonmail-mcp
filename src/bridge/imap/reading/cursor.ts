@@ -2,21 +2,40 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { UidSchema, UidValiditySchema } from "@/mail/identity.js";
 import { MailError } from "@/shared/mail-error.js";
+import {
+	MAX_ALLOWED_SEARCH_MAILBOXES,
+	MAX_SEARCH_CURSOR_CHARS,
+} from "./requests.js";
 
 export const SEARCH_CURSOR_TTL_MS = 15 * 60 * 1000;
 const PositionSchema = z.strictObject({
 	time: z.number().int().min(-8_640_000_000_000_000).max(8_640_000_000_000_000),
 	uid: UidSchema,
+	/** Position of the message's mailbox in the request; breaks cross-mailbox ties. */
+	mailbox: z
+		.number()
+		.int()
+		.min(0)
+		.max(MAX_ALLOWED_SEARCH_MAILBOXES - 1),
 });
+/** [UIDVALIDITY, UID ceiling]; tuples keep a 100-mailbox cursor short. */
+const MailboxStateSchema = z.tuple([
+	UidValiditySchema,
+	// An empty mailbox has UIDNEXT 1, so its ceiling is 0.
+	z.number().int().min(0).max(4_294_967_295),
+]);
 const CursorStateSchema = z.strictObject({
-	version: z.literal(1),
+	version: z.literal(3),
 	binding: z.string().regex(/^[a-f0-9]{64}$/),
-	uidValidity: UidValiditySchema,
-	ceiling: UidSchema,
+	mailboxes: z
+		.array(MailboxStateSchema)
+		.min(1)
+		.max(MAX_ALLOWED_SEARCH_MAILBOXES),
 	after: PositionSchema,
 	expiresAt: z.number().int().nonnegative(),
 });
 export type SearchPosition = z.infer<typeof PositionSchema>;
+export type SearchMailboxState = z.infer<typeof MailboxStateSchema>;
 type SearchCursorState = z.infer<typeof CursorStateSchema>;
 
 function invalidSearchCursor(): never {
@@ -51,7 +70,10 @@ export function createSearchCursorCodec(now = Date.now) {
 			binding: string;
 		}): SearchCursorState {
 			try {
-				if (token.length > 2048 || !/^[A-Za-z0-9_-]+$/.test(token))
+				if (
+					token.length > MAX_SEARCH_CURSOR_CHARS ||
+					!/^[A-Za-z0-9_-]+$/.test(token)
+				)
 					return invalidSearchCursor();
 				const bytes = Buffer.from(token, "base64url");
 				if (bytes.length < 29 || bytes.toString("base64url") !== token)

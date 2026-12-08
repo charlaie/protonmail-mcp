@@ -2,18 +2,23 @@ import { MailError } from "@/shared/mail-error.js";
 import { readPolicyStatus, requireAllowedRecipients } from "./enforcement.js";
 import type { ReadPolicy } from "./schema.js";
 import { loadReadPolicy, loadReadPolicySync } from "./store.js";
-import { isPolicyIndependentTool, type ToolName } from "./tools.js";
+import {
+	isCompanionTool,
+	isPolicyIndependentTool,
+	type ServerToolName,
+	toolGrants,
+} from "./tools.js";
 
 type PolicyStatus = ReturnType<typeof readPolicyStatus>;
 
 function canUseTool(
 	policy: ReadPolicy | null,
 	account: string,
-	name: ToolName,
+	name: ServerToolName,
 ) {
 	if (!policy || policy.bridgeUser !== account)
-		return isPolicyIndependentTool(name);
-	return policy.allowedTools.includes(name);
+		return !isCompanionTool(name) && isPolicyIndependentTool(name);
+	return toolGrants(name).some((grant) => policy.allowedTools.includes(grant));
 }
 
 function toolDeniedCode(status: PolicyStatus) {
@@ -30,15 +35,18 @@ function toolDeniedCode(status: PolicyStatus) {
 export function requireToolPermission(
 	policy: ReadPolicy | null,
 	account: string,
-	name: ToolName,
+	name: ServerToolName,
 ) {
 	if (canUseTool(policy, account, name)) return;
 
 	const status = readPolicyStatus(policy, account);
 	const statusDetail = status === "ok" ? "" : ` (${status})`;
+	const grants = isCompanionTool(name)
+		? `, which follows ${toolGrants(name).join(", ")},`
+		: "";
 	throw new MailError(
 		toolDeniedCode(status),
-		`Tool ${name} is disabled by the local access policy${statusDetail}. Run protonmail-mcp setup --section permissions for this configuration.`,
+		`Tool ${name}${grants} is disabled by the local access policy${statusDetail}. Run protonmail-mcp setup --section permissions for this configuration.`,
 		"configure",
 	);
 }
@@ -55,12 +63,12 @@ function loadVisibilityPolicy(policyFile: string | undefined) {
 export function createToolAccess(account: string, policyFile?: string) {
 	const visibilityPolicy = loadVisibilityPolicy(policyFile);
 
-	async function loadAllowedPolicy(name: ToolName) {
+	async function loadAllowedPolicy(name: ServerToolName) {
 		let policy: ReadPolicy | null;
 		try {
 			policy = await loadReadPolicy(policyFile);
 		} catch (error) {
-			if (isPolicyIndependentTool(name)) return null;
+			if (!isCompanionTool(name) && isPolicyIndependentTool(name)) return null;
 			throw error;
 		}
 		requireToolPermission(policy, account, name);
@@ -68,8 +76,9 @@ export function createToolAccess(account: string, policyFile?: string) {
 	}
 
 	return {
-		visible: (name: ToolName) => canUseTool(visibilityPolicy, account, name),
-		async require(name: ToolName) {
+		visible: (name: ServerToolName) =>
+			canUseTool(visibilityPolicy, account, name),
+		async require(name: ServerToolName) {
 			await loadAllowedPolicy(name);
 		},
 		async requireSendEmail(

@@ -84,10 +84,34 @@ function retryFor(
 	}
 }
 
+/** Each send source is created by exactly one tool. */
+const SEND_TOOLS = {
+	email: "send_email",
+	forward: "forward_email",
+	draft: "send_draft",
+} as const satisfies Record<SendOperation["source"]["kind"], string>;
+
+// The server cannot tell an open form from one that was dismissed, timed out
+// or lost with its client session, so a prepared operation stays listed.
+function preparedNote(source: SendOperation["source"]) {
+	const draft =
+		source.kind === "draft"
+			? " It does not block editing or deleting the draft."
+			: "";
+	return `Waiting for the user's answer in the client's approval form; nothing has been submitted. If that form was dismissed, timed out or lost with the client session, no email was sent and this operation never sends by itself.${draft} To send, call ${SEND_TOOLS[source.kind]} again with this operationId and identical arguments so the user can approve; otherwise leave it.`;
+}
+
 function publicSendRecord(record: SendOperation) {
 	const { requestHash: _requestHash, ...publicRecord } = record;
 	const outcome = publicOutcome(record);
-	return { ...publicRecord, outcome, retry: retryFor(outcome, record) };
+	return {
+		...publicRecord,
+		outcome,
+		retry: retryFor(outcome, record),
+		...(outcome.status === "prepared"
+			? { note: preparedNote(record.source) }
+			: {}),
+	};
 }
 
 export function sendOperationResponse(record: SendOperation) {
@@ -112,7 +136,11 @@ function requestApprovalFrom(
 		try {
 			const decision = await approval.requireSendApproval(input, ctx);
 			if (decision.kind === "approved") return decision;
-			return { kind: "response", response: decision.response };
+			return {
+				kind: "response",
+				response: decision.response,
+				declined: decision.kind === "declined",
+			};
 		} catch (error) {
 			throw new MailError(
 				"APPROVAL_DENIED",
@@ -126,7 +154,7 @@ function requestApprovalFrom(
 
 // Approval is the user's decision. Agents must not answer it on the user's behalf.
 const APPROVAL_INTEGRITY =
-	" Only the user may answer the approval form; never script, simulate, or auto-answer it, including through another MCP client.";
+	" The user approves in this client's approval form (MCP form elicitation); declining or dismissing it sends nothing and closes the operation. Only the user may answer the approval form; never script, simulate, or auto-answer it, including through another MCP client.";
 
 export function registerSendTools(input: {
 	server: ToolRegistry;
@@ -217,7 +245,7 @@ export function registerSendTools(input: {
 			inputSchema: ListOperationsSchema,
 			annotations: READ_ONLY_TOOL,
 			description:
-				"List prepared, uncertain, partial, or accepted sends needing cleanup from this account's journal. Returns no body. Paginate with limit and offset. Never submits or deletes mail.",
+				"List prepared, uncertain, partial, or accepted sends needing cleanup from this account's journal. Prepared means approval was requested but never given; nothing was submitted, and its note explains how to resume it or leave it. An operation whose approval the user declined is closed and no longer listed. Returns no body. Paginate with limit and offset. Never submits or deletes mail.",
 		},
 		async (page) => operationPageResponse(sends.list, page, publicSendRecord),
 	);

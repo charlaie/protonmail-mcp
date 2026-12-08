@@ -68,6 +68,18 @@ function envelopeSenderEmails(message: FetchMessageObject) {
 	);
 }
 
+/**
+ * Bridge marks nearly every message \Recent, which says nothing useful to a
+ * reader, so it is left out; unread spells out the absence of \Seen.
+ */
+export function messageFlags(flags: Iterable<string> | undefined) {
+	const current = [...(flags ?? [])];
+	return {
+		flags: current.filter((flag) => flag.toLowerCase() !== "\\recent"),
+		unread: !current.some((flag) => flag.toLowerCase() === "\\seen"),
+	};
+}
+
 export function messageSummary(
 	message: FetchMessageObject,
 	uidValidity: string,
@@ -83,7 +95,7 @@ export function messageSummary(
 		to: formatAddresses(message.envelope?.to),
 		cc: formatAddresses(message.envelope?.cc),
 		date: date?.toISOString(),
-		flags: [...(message.flags ?? [])],
+		...messageFlags(message.flags),
 		size: message.size,
 	};
 }

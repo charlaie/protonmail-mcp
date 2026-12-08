@@ -31,6 +31,9 @@ export type SubmissionChecks = {
 	cleanupDraft: DraftCleanupHandler;
 };
 
+const APPROVAL_DECLINED =
+	"The user declined or dismissed the approval form. No email was submitted. A new send needs a new operation ID and approval.";
+
 function errorReason(error: unknown, fallback: string) {
 	return error instanceof MailError ? error.message : fallback;
 }
@@ -216,6 +219,14 @@ export function createSendService(
 		return saved;
 	}
 
+	/** Closes an operation whose approval the user declined; see the store's guard. */
+	function decline(operationId: string) {
+		return store.decline(operationId, {
+			status: "rejected",
+			reason: APPROVAL_DECLINED,
+		});
+	}
+
 	async function reconcile(
 		operationId: string,
 		find: (messageId: string) => Promise<Parameters<SendStore["reconcile"]>[1]>,
@@ -239,6 +250,7 @@ export function createSendService(
 		existing,
 		prepare,
 		send,
+		decline,
 		reconcile,
 	};
 }

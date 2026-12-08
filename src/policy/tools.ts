@@ -134,3 +134,39 @@ export const READ_ONLY_TOOLS = ToolNameSchema.options.filter(
 export function isPolicyIndependentTool(name: ToolName) {
 	return TOOL_DEFINITIONS[name].policyIndependent === true;
 }
+
+/**
+ * Tools that are not granted on their own. Each is offered whenever the
+ * policy grants one of its tools, because it only resolves what those tools
+ * already return: get_message_links gives the targets of the [n] link markers
+ * in bodies read by get_message, batch_get_messages and get_thread.
+ */
+export const COMPANION_TOOLS = {
+	get_message_links: ["get_message", "batch_get_messages", "get_thread"],
+} as const satisfies Record<string, readonly ToolName[]>;
+
+type CompanionToolName = keyof typeof COMPANION_TOOLS;
+
+/** Every tool the server registers: granted tools and their companions. */
+export type ServerToolName = ToolName | CompanionToolName;
+
+export function isCompanionTool(
+	name: ServerToolName,
+): name is CompanionToolName {
+	return Object.hasOwn(COMPANION_TOOLS, name);
+}
+
+/** The policy grants that make a tool usable. */
+export function toolGrants(name: ServerToolName): readonly ToolName[] {
+	return isCompanionTool(name) ? COMPANION_TOOLS[name] : [name];
+}
+
+/** The tools a policy granting these tools offers, companions included. */
+export function offeredTools(allowedTools: readonly ToolName[]) {
+	const companions = (
+		Object.keys(COMPANION_TOOLS) as (keyof typeof COMPANION_TOOLS)[]
+	).filter((name) =>
+		toolGrants(name).some((grant) => allowedTools.includes(grant)),
+	);
+	return [...allowedTools, ...companions] as ServerToolName[];
+}

@@ -366,6 +366,13 @@ test("send approval shows byte-free attachment/image manifests and binds exact p
 	assert.equal(JSON.stringify(result).includes(testFile.contentBase64), false);
 	assert.equal(JSON.stringify(result).includes(testImage.contentBase64), false);
 	const pending = parseContinuation(result);
+	const waiting = sendResult(
+		await client.callTool("get_send_operation", {
+			operationId: args.operationId,
+		}),
+	);
+	assert.ok("outcome" in waiting);
+	assert.match(waiting.note ?? "", /call send_email again/);
 	const modified = sendResult(
 		await client.callTool(
 			"send_email",
@@ -412,6 +419,15 @@ test("forward approval quotes the authorized source, omits original Bcc/attachme
 		await client.callTool("forward_email", args),
 	);
 	assert.equal(client.submissions.length, 0);
+	const waiting = sendResult(
+		await client.callTool("get_send_operation", {
+			operationId: args.operationId,
+		}),
+	);
+	assert.ok("outcome" in waiting);
+	assert.equal(waiting.outcome.status, "prepared");
+	assert.match(waiting.note ?? "", /call forward_email again/);
+	assert.doesNotMatch(waiting.note ?? "", /draft/);
 	const sent = sendResult(
 		await client.callTool("forward_email", args, approvedContinuation(pending)),
 	);
@@ -561,5 +577,125 @@ test("send_draft accepts the Drafts mailbox in its identity and refuses another 
 	assert.ok(isSpecType.CallToolResult(wrong));
 	assert.equal(wrong.isError, true);
 	assert.match(JSON.stringify(wrong.structuredContent), /INVALID_INPUT/);
+	assert.equal(client.submissions.length, 0);
+});
+
+test("a declined send closes its operation without submitting", async (t) => {
+	const client = await fixture(t);
+	const args = { ...identity, operationId: randomUUID() };
+	for (const answer of [
+		{ action: "decline" },
+		{ action: "cancel" },
+		{ action: "accept", content: { approve_send: false } },
+	]) {
+		const operation = { ...args, operationId: randomUUID() };
+		const pending = parseContinuation(
+			await client.callTool("send_draft", operation),
+		);
+		const declined = sendResult(
+			await client.callTool("send_draft", operation, {
+				requestState: pending.requestState,
+				inputResponses: { approve_send: answer },
+			}),
+		);
+		assert.ok("error" in declined);
+		assert.equal(declined.error.code, "APPROVAL_DENIED");
+		assert.match(declined.error.message, /declined or dismissed/);
+		const closed = sendResult(
+			await client.callTool("get_send_operation", {
+				operationId: operation.operationId,
+			}),
+		);
+		assert.ok("outcome" in closed);
+		assert.equal(closed.outcome.status, "rejected");
+		assert.ok(closed.outcome.status === "rejected");
+		assert.match(closed.outcome.reason, /No email was submitted/);
+		assert.equal(closed.draftCleanup.status, "retained");
+		assert.equal(closed.retry, "new_approval");
+		assert.equal(closed.note, undefined);
+
+		const replay = sendResult(await client.callTool("send_draft", operation));
+		assert.ok("outcome" in replay, "the same ID returns the closed record");
+		assert.equal(replay.outcome.status, "rejected");
+	}
+	const listed = await client.callTool("list_send_operations", {});
+	assert.ok(isSpecType.CallToolResult(listed));
+	assert.deepEqual(
+		(listed.structuredContent as { operations: unknown[] }).operations,
+		[],
+	);
+	assert.equal(client.submissions.length, 0);
+	assert.equal(client.client.deletions, 0);
+});
+
+test("an unverifiable decline leaves the operation prepared so the user can still be asked", async (t) => {
+	const client = await fixture(t);
+	const args = { ...identity, operationId: randomUUID() };
+	const pending = parseContinuation(await client.callTool("send_draft", args));
+	const originalNow = Date.now;
+	const late = Date.now() + 11 * 60 * 1000;
+	Date.now = () => late;
+	t.after(() => {
+		Date.now = originalNow;
+	});
+	const expired = sendResult(
+		await client.callTool("send_draft", args, {
+			requestState: pending.requestState,
+			inputResponses: { approve_send: { action: "decline" } },
+		}),
+	);
+	assert.ok("error" in expired);
+	assert.match(expired.error.message, /answered after it expired/);
+	const record = sendResult(
+		await client.callTool("get_send_operation", {
+			operationId: args.operationId,
+		}),
+	);
+	assert.ok("outcome" in record);
+	assert.equal(record.outcome.status, "prepared");
+});
+
+test("an unanswered send explains itself and does not block editing or deleting its draft", async (t) => {
+	const client = await fixture(t);
+	const args = { ...identity, operationId: randomUUID() };
+	parseContinuation(await client.callTool("send_draft", args));
+	const prepared = sendResult(
+		await client.callTool("get_send_operation", {
+			operationId: args.operationId,
+		}),
+	);
+	assert.ok("outcome" in prepared);
+	assert.equal(prepared.outcome.status, "prepared");
+	assert.equal(prepared.draftCleanup.status, "pending");
+	assert.match(prepared.note ?? "", /nothing has been submitted/);
+	assert.match(prepared.note ?? "", /does not block editing or deleting/);
+	assert.match(
+		prepared.note ?? "",
+		/call send_draft again with this operationId/,
+	);
+	const listed = await client.callTool("list_send_operations", {});
+	assert.ok(isSpecType.CallToolResult(listed));
+	assert.equal(
+		(listed.structuredContent as { operations: { note?: string }[] })
+			.operations[0]?.note,
+		prepared.note,
+	);
+
+	const draft = await client.callTool("get_draft", {
+		mailbox: "Drafts",
+		...identity,
+	});
+	assert.ok(isSpecType.CallToolResult(draft));
+	const { revision } = draft.structuredContent as { revision: string };
+	const deleted = await client.callTool("delete_draft", {
+		...identity,
+		expectedRevision: revision,
+	});
+	assert.ok(isSpecType.CallToolResult(deleted));
+	assert.equal(deleted.isError, undefined, JSON.stringify(deleted));
+	assert.equal(
+		(deleted.structuredContent as { status: string }).status,
+		"deleted",
+	);
 	assert.equal(client.submissions.length, 0);
 });

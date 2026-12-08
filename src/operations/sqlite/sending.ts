@@ -87,6 +87,34 @@ function finishSubmission(db: DatabaseSync, id: string, outcome: SmtpOutcome) {
 	});
 }
 
+const UNSENT_DRAFT_CLEANUP: DraftCleanup = {
+	status: "retained",
+	reason: "Nothing was sent, so the draft was left unchanged.",
+};
+
+/**
+ * Closes an operation that never reached its submission claim. claimSubmission
+ * moves prepared to submitting in its own transaction before SMTP, so a
+ * prepared record proves nothing was handed to SMTP; any other status is left
+ * untouched.
+ */
+function closePrepared(
+	db: DatabaseSync,
+	id: string,
+	outcome: Extract<SmtpOutcome, { status: "rejected" }>,
+) {
+	const stored = sendRecords.require(db, id);
+	if (stored.outcome.status !== "prepared") return stored;
+	return sendRecords.save(db, {
+		...stored,
+		outcome,
+		draftCleanup:
+			stored.source.kind === "draft"
+				? UNSENT_DRAFT_CLEANUP
+				: stored.draftCleanup,
+	});
+}
+
 function updateDraftCleanup(
 	db: DatabaseSync,
 	id: string,
@@ -139,6 +167,11 @@ export function createSendJournal({
 
 		finish: (id: string, outcome: SmtpOutcome) =>
 			transaction((db) => finishSubmission(db, id, outcome)),
+
+		decline: (
+			id: string,
+			outcome: Extract<SmtpOutcome, { status: "rejected" }>,
+		) => transaction((db) => closePrepared(db, id, outcome)),
 
 		updateCleanup: (id: string, draftCleanup: DraftCleanup) =>
 			transaction((db) => updateDraftCleanup(db, id, draftCleanup)),

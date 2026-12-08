@@ -23,7 +23,7 @@ export const BatchGetMessagesSchema = z.object({
 			"Complete physical message references, read sequentially in request order, including duplicates.",
 		),
 	textLimit: TextLimitSchema.describe(
-		"Maximum body characters returned per item (UTF-16 units), default 4000, maximum 16000. Continue a partial body with get_message textOffset.",
+		"Maximum body characters returned per item (UTF-16 units), at most 16000. Omit for the default of 4000, which also includes a final remainder of up to 500 characters. Continue a partial body with get_message textOffset and the same textLimit.",
 	),
 });
 const reference = { reference: GetMessageSchema };

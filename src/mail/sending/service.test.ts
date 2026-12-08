@@ -502,3 +502,58 @@ test("cleanup-only retry refuses prepared, uncertain and partial submissions wit
 		);
 	}
 });
+
+test("declining closes only a prepared operation, never one that reached its submission claim", async (t) => {
+	const path = await directory(t);
+	const store = createSendStore(testConfig.user, path);
+	let submissions = 0;
+	const service = createSendService(testConfig, {
+		store,
+		submit: async () => {
+			submissions++;
+			return accepted;
+		},
+	});
+	const source = {
+		kind: "draft" as const,
+		mailbox: "Drafts",
+		uid: 1,
+		uidValidity: "7",
+		fingerprint: "original",
+	};
+	const declined = await service.prepare({
+		operationId: randomUUID(),
+		request: {},
+		message,
+		source,
+	});
+	const closed = await service.decline(declined.operationId);
+	assert.ok(closed.outcome.status === "rejected");
+	assert.match(closed.outcome.reason, /No email was submitted/);
+	assert.equal(closed.draftCleanup.status, "retained");
+	assert.deepEqual(await service.decline(declined.operationId), closed);
+	assert.deepEqual(
+		await service.send(declined, message, permissiveChecks),
+		closed,
+		"a later approval for the closed ID cannot claim it",
+	);
+	assert.equal(submissions, 0);
+
+	const claimed = await service.prepare({
+		operationId: randomUUID(),
+		request: {},
+		message,
+		source: { ...source, uid: 2 },
+	});
+	assert.equal(
+		await store.claim(claimed.operationId, claimed.contentHash),
+		true,
+	);
+	const submitting = await service.decline(claimed.operationId);
+	assert.equal(submitting.outcome.status, "submitting");
+	assert.equal(
+		(await service.get(claimed.operationId)).outcome.status,
+		"submitting",
+	);
+	assert.equal(submissions, 0);
+});

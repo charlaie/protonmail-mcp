@@ -7,7 +7,7 @@ import type {
 } from "@modelcontextprotocol/server";
 import type { z } from "zod";
 import type { ToolAccess } from "@/policy/access.js";
-import type { ToolName } from "@/policy/tools.js";
+import type { ServerToolName } from "@/policy/tools.js";
 import { errorResponse } from "./responses.js";
 
 type ToolConfig<Input, Output> = Pick<
@@ -34,12 +34,12 @@ export class ToolRegistry {
 	}
 
 	/** Whether this session lists the tool, so guidance never names a hidden one. */
-	offers(name: ToolName) {
+	offers(name: ServerToolName) {
 		return this.access.visible(name);
 	}
 
 	registerTool<Input, Output>(
-		name: ToolName,
+		name: ServerToolName,
 		config: ToolConfig<Input, Output>,
 		handler: ToolHandler<Input>,
 	) {

@@ -20,6 +20,7 @@ import { ToolErrorSchema } from "@/shared/mail-error.js";
 import {
 	GetMessageOutputSchema,
 	MailboxesOutputSchema,
+	MessageLinksOutputSchema,
 	SearchOutputSchema,
 	ThreadOutputSchema,
 } from "./schemas.js";
@@ -147,6 +148,7 @@ test("new mail-access instances reject old cursors after policy edits and author
 		projection: "ids",
 		messages: [],
 		nextCursor: null,
+		withheld: { senderPolicy: 151 },
 	});
 	const deniedRead = await client.callTool("batch_get_messages", {
 		messages: [{ mailbox: "INBOX", uid: 151, uidValidity: "7" }],
@@ -530,21 +532,72 @@ test("message pages reuse parsed content but recheck policy, flags, existence an
 test("mailbox lists paginate exact paths", async (t) => {
 	const { client, fake } = await fixture(t, ["list_mailboxes"]);
 	fake.mailboxes.clear();
-	for (let i = 0; i < 45; i++)
-		fake.mailboxes.set(`Folders/Box-${String(i).padStart(2, "0")}`, []);
+	for (let i = 0; i < 120; i++)
+		fake.mailboxes.set(`Folders/Box-${String(i).padStart(3, "0")}`, []);
 	const paths: string[] = [];
+	const pageSizes: number[] = [];
 	let offset = 0;
 	do {
 		const response = await client.callTool("list_mailboxes", { offset });
 		assert.ok(isSpecType.CallToolResult(response));
 		const result = MailboxesOutputSchema.parse(response.structuredContent);
 		assert.ok("mailboxes" in result);
-		assert.ok(result.mailboxes.length <= 20);
+		pageSizes.push(result.mailboxes.length);
 		paths.push(...result.mailboxes.map((mailbox) => mailbox.path));
 		if (result.nextOffset === null) break;
 		offset = result.nextOffset;
-	} while (offset < 45);
+	} while (offset < 120);
+	assert.deepEqual(pageSizes, [50, 50, 20], "50 per page by default");
 	assert.deepEqual(paths, [...fake.mailboxes.keys()].sort());
+});
+
+test("mailbox lists put allowed mailboxes first and can list only those", async (t) => {
+	const { client, fake, policy, policyFile } = await fixture(t, [
+		"list_mailboxes",
+	]);
+	fake.mailboxes.clear();
+	for (let i = 0; i < 21; i++)
+		fake.mailboxes.set(`Folders/Box-${String(i).padStart(2, "0")}`, []);
+	for (const path of ["INBOX", "Sent", "Spam", "Trash", "Archive"])
+		fake.mailboxes.set(path, []);
+	await saveReadPolicy(
+		{ ...policy, allowedMailboxes: ["Trash", "INBOX", "Sent", "Spam"] },
+		policyFile,
+	);
+	const list = async (args: object) => {
+		const response = await client.callTool("list_mailboxes", args);
+		assert.ok(isSpecType.CallToolResult(response));
+		const result = MailboxesOutputSchema.parse(response.structuredContent);
+		assert.ok("mailboxes" in result);
+		return result;
+	};
+	const first = await list({ limit: 5 });
+	assert.deepEqual(
+		first.mailboxes.map((mailbox) => [
+			mailbox.path,
+			mailbox.allowedByReadPolicy,
+		]),
+		[
+			["INBOX", true],
+			["Sent", true],
+			["Spam", true],
+			["Trash", true],
+			["Archive", false],
+		],
+	);
+	assert.equal(first.nextOffset, 5);
+	const second = await list({ limit: 2, offset: 5 });
+	assert.deepEqual(
+		second.mailboxes.map((mailbox) => mailbox.path),
+		["Folders/Box-00", "Folders/Box-01"],
+	);
+
+	const allowed = await list({ allowedOnly: true });
+	assert.deepEqual(
+		allowed.mailboxes.map((mailbox) => mailbox.path),
+		["INBOX", "Sent", "Spam", "Trash"],
+	);
+	assert.equal(allowed.nextOffset, null);
 });
 
 test("mailbox lists show which inbox actions policy grants in each readable mailbox", async (t) => {
@@ -716,4 +769,513 @@ test("search guidance names only a reading tool this session offers", async (t) 
 	const page = SearchOutputSchema.parse(response.structuredContent);
 	assert.ok(page.status === "ok");
 	assert.match(page.hint ?? "", /classify the candidates with get_message\./);
+});
+
+function htmlMessage(uid: number, html: string) {
+	const message = fixtureMessage(uid);
+	const source = Buffer.from(
+		`From: trusted@example.com\r\nMessage-ID: <message-${uid}@example.com>\r\nContent-Type: text/html; charset=utf-8\r\n\r\n${html}`,
+	);
+	return { ...message, source, size: source.length };
+}
+
+test("search covers several allowed mailboxes in one call and names a disallowed one", async (t) => {
+	const { client, fake, policy, policyFile } = await fixture(t);
+	await saveReadPolicy(
+		{ ...policy, allowedMailboxes: ["INBOX", "Archive"] },
+		policyFile,
+	);
+	fake.mailboxes.set("INBOX", [fixtureMessage(1), fixtureMessage(3)]);
+	fake.mailboxes.set("Archive", [
+		fixtureMessage(2),
+		fixtureMessage(4, { sender: "denied@example.com" }),
+	]);
+	const response = await client.callTool("search_messages", {
+		mailboxes: ["INBOX", "Archive"],
+	});
+	assert.ok(isSpecType.CallToolResult(response));
+	const page = SearchOutputSchema.parse(response.structuredContent);
+	assert.ok(page.status === "ok" && page.projection === "summary");
+	assert.deepEqual(
+		page.messages.map(({ mailbox, uid }) => [mailbox, uid]),
+		[
+			["INBOX", 3],
+			["Archive", 2],
+			["INBOX", 1],
+		],
+	);
+	assert.deepEqual(page.withheld, { senderPolicy: 1 });
+	assert.equal(page.nextCursor, null);
+
+	const searches = fake.searches.length;
+	const denied = await client.callTool("search_messages", {
+		mailboxes: ["INBOX", "Private"],
+	});
+	assert.ok(isSpecType.CallToolResult(denied));
+	assert.equal(denied.isError, true);
+	const error = ToolErrorSchema.parse(denied.structuredContent).error;
+	assert.equal(error.code, "POLICY_DENIED");
+	assert.match(error.message, /Mailbox Private is not allowed/);
+	assert.equal(fake.searches.length, searches, "refused before any search");
+
+	const both = await client.callTool("search_messages", {
+		mailbox: "INBOX",
+		mailboxes: ["Archive"],
+	});
+	assert.equal((both as { isError?: boolean }).isError, true);
+});
+
+test("summaries and reads report unread and leave out \\Recent", async (t) => {
+	const { client, fake } = await fixture(t, [
+		"search_messages",
+		"get_message",
+		"get_thread",
+	]);
+	fake.mailboxes.set("INBOX", [
+		{ ...fixtureMessage(1), flags: new Set(["\\Recent"]) },
+		{
+			...fixtureMessage(2),
+			flags: new Set(["\\Recent", "\\Seen", "\\Flagged"]),
+		},
+	]);
+	const search = SearchOutputSchema.parse(
+		(
+			(await client.callTool("search_messages", { mailbox: "INBOX" })) as {
+				structuredContent: unknown;
+			}
+		).structuredContent,
+	);
+	assert.ok(search.status === "ok" && search.projection === "summary");
+	assert.deepEqual(
+		search.messages.map(({ uid, flags, unread }) => [uid, flags, unread]),
+		[
+			[2, ["\\Seen", "\\Flagged"], false],
+			[1, [], true],
+		],
+	);
+	const read = GetMessageOutputSchema.parse(
+		(
+			(await client.callTool("get_message", {
+				mailbox: "INBOX",
+				uid: 1,
+				uidValidity: "7",
+			})) as { structuredContent: unknown }
+		).structuredContent,
+	);
+	assert.ok("unread" in read);
+	assert.equal(read.unread, true);
+	assert.deepEqual(read.flags, []);
+	const thread = ThreadOutputSchema.parse(
+		(
+			(await client.callTool("get_thread", {
+				mailbox: "INBOX",
+				uid: 2,
+				uidValidity: "7",
+			})) as { structuredContent: unknown }
+		).structuredContent,
+	);
+	assert.ok("messages" in thread);
+	assert.equal(thread.messages[0]?.unread, false);
+	assert.deepEqual(thread.messages[0]?.flags, ["\\Seen", "\\Flagged"]);
+});
+
+test("HTML bodies carry stable link markers that get_message_links resolves", async (t) => {
+	const { client, fake } = await fixture(t, [
+		"get_message",
+		"batch_get_messages",
+	]);
+	const paragraphs = Array.from(
+		{ length: 120 },
+		(_, index) =>
+			`<p>Item ${index} <a href="https://track.example.com/r?id=${index}&amp;campaign=${"x".repeat(40)}">details</a></p>`,
+	).join("");
+	fake.mailboxes.set("INBOX", [
+		htmlMessage(
+			1,
+			`<div style="display:none">Weekly picks</div><a href="https://track.example.com/logo"><img src="https://img.example.com/logo.png"></a><p>Weekly picks</p>${paragraphs}<p>See https://shop.example.com/all and footnote [2]</p>`,
+		),
+	]);
+	const identity = { mailbox: "INBOX", uid: 1, uidValidity: "7" };
+	const read = async (args: object) => {
+		const response = await client.callTool("get_message", {
+			...identity,
+			...args,
+		});
+		assert.ok(isSpecType.CallToolResult(response));
+		const page = GetMessageOutputSchema.parse(response.structuredContent);
+		assert.ok("textPage" in page);
+		return page;
+	};
+	const parts: string[] = [];
+	let offset: number | null = 0;
+	while (offset !== null) {
+		const page = await read({ textOffset: offset, textLimit: 1_000 });
+		parts.push(page.text);
+		assert.equal(page.linkCount, 121, "linkCount covers the whole message");
+		assert.equal("links" in page, false);
+		assert.equal("linksOmitted" in page, false);
+		offset = page.textPage.nextOffset;
+	}
+	const text = parts.join("");
+	assert.ok(text.startsWith("Weekly picks\n[1]\n\nItem 0 details [2]"));
+	assert.ok(text.includes("Item 7 details [9]"));
+	assert.ok(!text.includes("track.example.com"));
+	assert.ok(
+		text.endsWith("See https://shop.example.com/all and footnote \\[2]"),
+	);
+	assert.equal(text.match(/Weekly picks/g)?.length, 1);
+	assert.equal(
+		(await read({ links: "inline" })).text,
+		(await read({})).text,
+		"an older client's links argument is ignored like any unknown key",
+	);
+
+	const links = async (args: object) => {
+		const response = await client.callTool("get_message_links", {
+			...identity,
+			...args,
+		});
+		assert.ok(isSpecType.CallToolResult(response));
+		return MessageLinksOutputSchema.parse(response.structuredContent);
+	};
+	assert.deepEqual(await links({ numbers: [9, 1, 500] }), {
+		...identity,
+		linkCount: 121,
+		links: [
+			{ n: 1, text: "image", url: "https://track.example.com/logo" },
+			{
+				n: 9,
+				text: "details",
+				url: `https://track.example.com/r?id=7&campaign=${"x".repeat(40)}`,
+			},
+		],
+		unknownNumbers: [500],
+		nextOffset: null,
+	});
+	const all: number[] = [];
+	let next: number | null = 0;
+	while (next !== null) {
+		const page = await links({ offset: next });
+		assert.ok("links" in page);
+		all.push(...page.links.map(({ n }) => n));
+		next = page.nextOffset;
+	}
+	assert.deepEqual(
+		all,
+		Array.from({ length: 121 }, (_, index) => index + 1),
+	);
+
+	const batch = BatchReadSchema.parse(
+		(
+			(await client.callTool("batch_get_messages", {
+				messages: [identity],
+				textLimit: 1_000,
+			})) as { structuredContent: unknown }
+		).structuredContent,
+	);
+	const item = batch.items[0];
+	assert.ok(item?.kind === "found");
+	assert.equal(item.message.text, text.slice(0, 1_000));
+	assert.equal(item.message.linkCount, 121);
+});
+
+test("a plain-text body has no markers and no links", async (t) => {
+	const { client, fake } = await fixture(t, ["get_message"]);
+	const text = "Download https://example.com/invoice?id=1 [1]\nThanks";
+	fake.mailboxes.set("INBOX", [fixtureMessage(1, { text })]);
+	const identity = { mailbox: "INBOX", uid: 1, uidValidity: "7" };
+	const page = GetMessageOutputSchema.parse(
+		(
+			(await client.callTool("get_message", identity)) as {
+				structuredContent: unknown;
+			}
+		).structuredContent,
+	);
+	assert.ok("text" in page);
+	assert.equal(page.text, text);
+	assert.equal(page.linkCount, undefined);
+	const links = await client.callTool("get_message_links", {
+		...identity,
+		numbers: [1],
+	});
+	assert.ok(isSpecType.CallToolResult(links));
+	assert.equal(links.isError, undefined);
+	assert.deepEqual(links.structuredContent, {
+		...identity,
+		linkCount: 0,
+		links: [],
+		unknownNumbers: [1],
+		nextOffset: null,
+	});
+});
+
+test("get_message_links authorizes exactly like get_message", async (t) => {
+	const { client, fake } = await fixture(t, ["get_message"]);
+	fake.mailboxes.set("INBOX", [
+		htmlMessage(1, '<a href="https://example.com/a">A</a>'),
+		fixtureMessage(2, { sender: "denied@example.com" }),
+	]);
+	for (const identity of [
+		{ mailbox: "INBOX", uid: 2, uidValidity: "7" },
+		{ mailbox: "INBOX", uid: 1, uidValidity: "8" },
+		{ mailbox: "INBOX", uid: 99, uidValidity: "7" },
+		{ mailbox: "Private", uid: 1, uidValidity: "7" },
+	]) {
+		const read = await client.callTool("get_message", identity);
+		const links = await client.callTool("get_message_links", identity);
+		assert.ok(isSpecType.CallToolResult(read));
+		assert.ok(isSpecType.CallToolResult(links));
+		assert.equal(read.isError, true, JSON.stringify(identity));
+		assert.equal(links.isError, true);
+		assert.deepEqual(
+			ToolErrorSchema.parse(links.structuredContent),
+			ToolErrorSchema.parse(read.structuredContent),
+		);
+	}
+});
+
+test("get_message_links is offered with any tool that returns bodies, and only then", async (t) => {
+	for (const [tools, offered] of [
+		[["get_message"], true],
+		[["batch_get_messages"], true],
+		[["get_thread"], true],
+		[["search_messages", "list_attachments"], false],
+	] as const) {
+		const { client, fake } = await fixture(t, [...tools]);
+		fake.mailboxes.set("INBOX", [
+			htmlMessage(1, '<a href="https://example.com/a">A</a>'),
+		]);
+		const listed = await client.request("tools/list", {});
+		assert.ok(isSpecType.ListToolsResult(listed.result));
+		assert.equal(
+			listed.result.tools.some((tool) => tool.name === "get_message_links"),
+			offered,
+			tools.join(","),
+		);
+		if (offered) {
+			const response = await client.callTool("get_message_links", {
+				mailbox: "INBOX",
+				uid: 1,
+				uidValidity: "7",
+			});
+			assert.ok(isSpecType.CallToolResult(response));
+			assert.deepEqual(
+				(response.structuredContent as { links: unknown }).links,
+				[{ n: 1, text: "A", url: "https://example.com/a" }],
+			);
+		}
+	}
+});
+
+test("thread messages report attachment counts and hide Bridge internal references", async (t) => {
+	const { client, fake } = await fixture(t, ["get_thread", "get_message"]);
+	const root = fixtureMessage(1);
+	const reply = fixtureMessage(2, {
+		references: ["<message-1@example.com> <abc123@protonmail.internalid>"],
+	});
+	reply.bodyStructure = {
+		type: "multipart/mixed",
+		childNodes: [
+			{ type: "text/plain", part: "1", size: 7 },
+			{
+				type: "application/pdf",
+				part: "2",
+				size: 12,
+				disposition: "attachment",
+				dispositionParameters: { filename: "invoice.pdf" },
+			},
+		],
+	};
+	root.bodyStructure = { type: "text/plain", size: 7 };
+	fake.mailboxes.set("INBOX", [root, reply]);
+	const response = await client.callTool("get_thread", {
+		mailbox: "INBOX",
+		uid: 1,
+		uidValidity: "7",
+	});
+	const thread = ThreadOutputSchema.parse(
+		(response as { structuredContent: unknown }).structuredContent,
+	);
+	assert.ok("messages" in thread);
+	assert.deepEqual(
+		thread.messages.map(({ uid, attachmentCount, references }) => [
+			uid,
+			attachmentCount,
+			references,
+		]),
+		[
+			[1, 0, []],
+			[2, 1, ["<message-1@example.com>"]],
+		],
+	);
+	const read = GetMessageOutputSchema.parse(
+		(
+			(await client.callTool("get_message", {
+				mailbox: "INBOX",
+				uid: 2,
+				uidValidity: "7",
+			})) as { structuredContent: unknown }
+		).structuredContent,
+	);
+	assert.ok("references" in read);
+	assert.deepEqual(read.references, ["<message-1@example.com>"]);
+});
+
+test("thread bodies carry link markers that get_message_links resolves", async (t) => {
+	const { client, fake } = await fixture(t, ["get_thread"]);
+	fake.mailboxes.set("INBOX", [
+		htmlMessage(
+			1,
+			'<p>Read <a href="https://track.example.com/a">this</a></p><p><a href="https://track.example.com/pay"><img src="https://img.example.com/pay.png" alt="Pay now"></a></p>',
+		),
+	]);
+	const response = await client.callTool("get_thread", {
+		mailbox: "INBOX",
+		uid: 1,
+		uidValidity: "7",
+		includeText: true,
+	});
+	const thread = ThreadOutputSchema.parse(
+		(response as { structuredContent: unknown }).structuredContent,
+	);
+	assert.ok("messages" in thread);
+	const message = thread.messages[0];
+	assert.ok(message?.bodyStatus === "included");
+	assert.equal(message.text, "Read this [1]\n\n[2]");
+	assert.equal(message.linkCount, 2);
+	const links = MessageLinksOutputSchema.parse(
+		(
+			(await client.callTool("get_message_links", {
+				mailbox: message.mailbox,
+				uid: message.uid,
+				uidValidity: message.uidValidity,
+			})) as { structuredContent: unknown }
+		).structuredContent,
+	);
+	assert.ok("links" in links);
+	assert.deepEqual(links.links, [
+		{ n: 1, text: "this", url: "https://track.example.com/a" },
+		{ n: 2, text: "Pay now", url: "https://track.example.com/pay" },
+	]);
+});
+
+test("thread messages leave out Bridge internal IDs and repeated external IDs", async (t) => {
+	const { client, fake } = await fixture(t, ["get_thread"]);
+	const withBridgeIds = (
+		message: ReturnType<typeof fixtureMessage>,
+		ids: string,
+	) => {
+		const headers = `${message.headers?.toString().trimEnd()}\r\n${ids}\r\n\r\n`;
+		return { ...message, headers: Buffer.from(headers) };
+	};
+	fake.mailboxes.set("INBOX", [
+		withBridgeIds(
+			fixtureMessage(1),
+			"X-Pm-Internal-Id: internal-1\r\nX-Pm-External-Id: <message-1@example.com>",
+		),
+		withBridgeIds(
+			fixtureMessage(2, { references: ["<message-1@example.com>"] }),
+			"X-Pm-Internal-Id: internal-2\r\nX-Pm-External-Id: <external-2@example.com>",
+		),
+	]);
+	const response = await client.callTool("get_thread", {
+		mailbox: "INBOX",
+		uid: 2,
+		uidValidity: "7",
+	});
+	const raw = (response as { structuredContent: { messages: object[] } })
+		.structuredContent;
+	assert.equal(raw.messages.length, 2);
+	for (const message of raw.messages)
+		assert.ok(!("bridgeInternalId" in message));
+	const thread = ThreadOutputSchema.parse(raw);
+	assert.ok("messages" in thread);
+	assert.deepEqual(
+		thread.messages.map(({ uid, bridgeExternalId }) => [uid, bridgeExternalId]),
+		[
+			[1, undefined],
+			[2, "<external-2@example.com>"],
+		],
+	);
+	assert.ok(!("bridgeExternalId" in (raw.messages[0] ?? {})));
+});
+
+test('mailboxes: "allowed" searches every selectable allowed mailbox and binds cursors to that set', async (t) => {
+	const { client, fake, policy, policyFile } = await fixture(t);
+	await saveReadPolicy(
+		{ ...policy, allowedMailboxes: ["INBOX", "Archive", "Folders", "Later"] },
+		policyFile,
+	);
+	fake.mailboxes.set("INBOX", [fixtureMessage(1), fixtureMessage(4)]);
+	fake.mailboxes.set("Archive", [fixtureMessage(2), fixtureMessage(3)]);
+	fake.mailboxes.set("Folders", []);
+	fake.mailboxes.set("Spam", [fixtureMessage(5)]);
+	const search = async (args: object) => {
+		const response = await client.callTool("search_messages", args);
+		assert.ok(isSpecType.CallToolResult(response));
+		return SearchOutputSchema.parse(response.structuredContent);
+	};
+	const first = await search({ mailboxes: "allowed", limit: 2 });
+	assert.ok(first.status === "ok" && first.projection === "summary");
+	assert.deepEqual(
+		first.messages.map(({ mailbox, uid }) => [mailbox, uid]),
+		[
+			["INBOX", 4],
+			["Archive", 3],
+		],
+	);
+	assert.ok(first.nextCursor);
+	const second = await search({
+		mailboxes: "allowed",
+		limit: 2,
+		cursor: first.nextCursor,
+	});
+	assert.ok(second.status === "ok" && second.projection === "summary");
+	assert.deepEqual(
+		second.messages.map(({ mailbox, uid }) => [mailbox, uid]),
+		[
+			["Archive", 2],
+			["INBOX", 1],
+		],
+		"Spam is not allowed, Folders cannot be selected and Later does not exist",
+	);
+
+	const explicit = await search({
+		mailboxes: ["Archive", "INBOX"],
+		limit: 2,
+		cursor: first.nextCursor,
+	});
+	assert.ok(explicit.status === "error");
+	assert.equal(explicit.error.code, "INVALID_INPUT");
+	assert.match(explicit.error.message, /Search cursor is invalid/);
+
+	fake.mailboxes.set("Later", []);
+	const changed = await search({
+		mailboxes: "allowed",
+		limit: 2,
+		cursor: first.nextCursor,
+	});
+	assert.ok(
+		changed.status === "error",
+		"a new allowed mailbox invalidates the cursor",
+	);
+	assert.equal(changed.error.code, "INVALID_INPUT");
+
+	const neither = await client.callTool("search_messages", {});
+	assert.equal((neither as { isError?: boolean }).isError, true);
+	assert.match(JSON.stringify(neither), /\\"allowed\\"/);
+	assert.doesNotMatch(JSON.stringify(neither), /\ball\b/);
+
+	await saveReadPolicy({ ...policy, allowedMailboxes: ["Gone"] }, policyFile);
+	const none = await search({ mailboxes: "allowed" });
+	assert.ok(none.status === "error");
+	assert.equal(none.error.code, "POLICY_DENIED");
+
+	const many = Array.from({ length: 101 }, (_, index) => `Folder ${index}`);
+	for (const path of many) fake.mailboxes.set(path, []);
+	await saveReadPolicy({ ...policy, allowedMailboxes: many }, policyFile);
+	const tooMany = await search({ mailboxes: "allowed" });
+	assert.ok(tooMany.status === "error");
+	assert.equal(tooMany.error.code, "INVALID_INPUT");
+	assert.match(tooMany.error.message, /more than the 100/);
 });

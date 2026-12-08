@@ -39,6 +39,14 @@ import {
 	type ImapSession,
 } from "./session.js";
 
+/** Paths that hold messages, without per-mailbox STATUS. */
+async function listSelectableMailboxes(client: ImapClient) {
+	const mailboxes = await client.list();
+	return mailboxes
+		.filter((mailbox) => !mailbox.flags.has("\\Noselect"))
+		.map((mailbox) => mailbox.path);
+}
+
 async function listMailboxes(client: ImapClient) {
 	const mailboxes = await client.list({
 		statusQuery: { messages: true, unseen: true, uidNext: true },
@@ -67,11 +75,16 @@ export function createImapService(
 
 		listMailboxes: () => run(listMailboxes),
 
+		listSelectableMailboxes: () => run(listSelectableMailboxes),
+
 		searchMessages: (
 			request: SearchMessagesInput,
 			accepts: MessageFilter,
 			policyFingerprint: string,
-			presentation?: SearchPresentation,
+			options: {
+				presentation?: SearchPresentation;
+				allowedMailboxes?: string[];
+			} = {},
 		) =>
 			run((client) =>
 				searchMessagePage({
@@ -81,7 +94,7 @@ export function createImapService(
 					account: config.user,
 					policyFingerprint,
 					cursors,
-					presentation,
+					...options,
 				}),
 			),
 

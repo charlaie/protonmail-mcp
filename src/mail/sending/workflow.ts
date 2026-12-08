@@ -25,9 +25,13 @@ export type SendApprovalInput = {
 	message: OutgoingMessage;
 };
 
+/** declined: the user answered this operation's form without approving it. */
 export type SendApproval<Response> = (
 	input: SendApprovalInput,
-) => Promise<{ kind: "approved" } | { kind: "response"; response: Response }>;
+) => Promise<
+	| { kind: "approved" }
+	| { kind: "response"; response: Response; declined?: boolean }
+>;
 
 export type SendWorkflowResult<Response> =
 	| { kind: "operation"; operation: SendOperation }
@@ -63,6 +67,29 @@ export function createSendWorkflow(input: {
 			);
 	}
 
+	/**
+	 * A declined operation never reached its submission claim, so closing it
+	 * is safe; the store only closes a still-prepared operation. If another
+	 * call for the same ID was approved first, its outcome is reported
+	 * instead. A failed close leaves the operation prepared, which never sends
+	 * by itself.
+	 */
+	async function closeDeclined<Response>(
+		operationId: string,
+		response: Response,
+	): Promise<SendWorkflowResult<Response>> {
+		let current: SendOperation;
+		try {
+			current = await sends.decline(operationId);
+		} catch {
+			return { kind: "response", response };
+		}
+		const status = current.outcome.status;
+		if (status === "prepared" || status === "rejected")
+			return { kind: "response", response };
+		return { kind: "operation", operation: current };
+	}
+
 	// Replay precedes source reads: an accepted send must remain inspectable after
 	// its draft is deleted. Approval precedes rechecks and the durable send claim.
 	async function execute<Response, Request extends { operationId: string }>(
@@ -88,7 +115,11 @@ export function createSendWorkflow(input: {
 			operationId: request.operationId,
 			message: plan.message,
 		});
-		if (decision.kind === "response") return decision;
+		if (decision.kind === "response") {
+			if (!decision.declined)
+				return { kind: "response", response: decision.response };
+			return closeDeclined(record.operationId, decision.response);
+		}
 
 		if ("recheck" in plan) await plan.recheck();
 		await plan.authorize();

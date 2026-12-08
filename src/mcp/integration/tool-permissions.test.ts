@@ -14,6 +14,7 @@ import { createReadPolicy } from "@/policy/schema.js";
 import { saveReadPolicy } from "@/policy/store.js";
 import {
 	isPolicyIndependentTool,
+	offeredTools,
 	TOOL_DEFINITIONS,
 	ToolNameSchema,
 } from "@/policy/tools.js";
@@ -51,7 +52,7 @@ test("read-only tool visibility rejects direct calls to every mail mutation", as
 	assert.ok(isSpecType.ListToolsResult(listed.result));
 	assert.deepEqual(
 		listed.result.tools.map((tool) => tool.name).sort(),
-		[...policy.allowedTools].sort(),
+		offeredTools(policy.allowedTools).sort(),
 	);
 	for (const name of Object.keys(TOOL_DEFINITIONS)) {
 		if (listed.result.tools.some((tool) => tool.name === name)) continue;

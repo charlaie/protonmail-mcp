@@ -416,8 +416,12 @@ test("cached substring candidates are reconsidered after their IDs become known"
 		result.value.messages.map((message) => message.uid),
 		[1, 2, 3],
 	);
+	// Each candidate is fetched once; the last fetch reads the returned members' structure.
+	assert.equal(client.fetchBatchSizes.at(-1), 3);
 	assert.equal(
-		client.fetchBatchSizes.reduce((total, size) => total + size, 0),
+		client.fetchBatchSizes
+			.slice(0, -1)
+			.reduce((total, size) => total + size, 0),
 		3,
 	);
 });

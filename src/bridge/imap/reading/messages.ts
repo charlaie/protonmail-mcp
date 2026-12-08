@@ -1,7 +1,7 @@
-import { htmlToText } from "html-to-text";
 import type { FetchMessageObject } from "imapflow";
 import type { ParsedMail } from "mailparser";
 import {
+	messageFlags,
 	messageSummary,
 	parsedAddressEmails,
 	parsedAddressText,
@@ -19,6 +19,7 @@ import {
 } from "@/mail/message.js";
 import { MailError } from "@/shared/mail-error.js";
 import type { MessageCache } from "./cache.js";
+import { composedHtmlText, markedHtmlText } from "./html-text.js";
 
 export type MessageFilter = (
 	mailbox: string,
@@ -78,13 +79,33 @@ function unavailable(reason: string): ReadResult<never> {
 	return { kind: "unavailable", reason };
 }
 
-function plainText(parsed: ParsedMail) {
-	if (parsed.text?.trim()) return parsed.text;
-	if (typeof parsed.html !== "string") return "";
-	return htmlToText(parsed.html, {
-		wordwrap: false,
-		selectors: [{ selector: "img", format: "skip" }],
-	}).trim();
+/** A real text/plain part is used as written; only HTML-only bodies are converted. */
+function plainText(
+	parsed: ParsedMail,
+): Pick<MessageContent, "text" | "convertedHtml"> {
+	if (parsed.text?.trim()) return { text: parsed.text };
+	if (typeof parsed.html !== "string") return { text: "" };
+	const marked = markedHtmlText(parsed.html);
+	return {
+		text: composedHtmlText(parsed.html),
+		convertedHtml: { marked: marked.text, anchors: marked.anchors },
+	};
+}
+
+/** Attachment counts for listed UIDs in the selected mailbox; structure is fetched only for these. */
+export async function attachmentCounts(client: ImapClient, uids: number[]) {
+	if (uids.length === 0) return new Map<number, number | undefined>();
+	const fetched = await client.fetchAll(
+		uids,
+		{ uid: true, bodyStructure: true },
+		{ uid: true },
+	);
+	return new Map(
+		fetched.map((message) => [
+			message.uid,
+			countAttachments(message.bodyStructure),
+		]),
+	);
 }
 
 function messageContent(
@@ -115,7 +136,7 @@ function messageContent(
 			bcc: parsedAddressEmails(parsed.bcc),
 			replyTo: parsedAddressEmails(parsed.replyTo),
 		},
-		text: plainText(parsed),
+		...plainText(parsed),
 	};
 }
 
@@ -148,7 +169,7 @@ export async function readMessage(
 		if (!accepts(input.mailbox, cached)) return { kind: "denied" };
 		return {
 			kind: "found",
-			value: { ...cached, flags: [...(summary.flags ?? [])] },
+			value: { ...cached, ...messageFlags(summary.flags) },
 		};
 	}
 

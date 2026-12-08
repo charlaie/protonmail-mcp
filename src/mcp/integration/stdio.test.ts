@@ -178,6 +178,7 @@ async function checkStdio(
 			"get_inbox_capabilities",
 			"get_inbox_operation",
 			"get_message",
+			"get_message_links",
 			"get_send_operation",
 			"get_thread",
 			"list_attachments",

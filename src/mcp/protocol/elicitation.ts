@@ -68,11 +68,18 @@ type ApprovalPrompt = {
 	request: InputRequest;
 	isAccepted: (ctx: ServerContext) => boolean;
 	deniedMessage: string;
+	declinedMessage: string;
 	expiredMessage: string;
 };
 
+/**
+ * "declined" means the user answered this exact, still-pending form without
+ * approving it: declined, cancelled or dismissed it, or left it unticked.
+ * "denied" covers approvals that cannot be verified as that answer.
+ */
 type ApprovalDecision =
 	| { kind: "approved" }
+	| { kind: "declined"; response: ReturnType<typeof errorResponse> }
 	| { kind: "denied"; response: ReturnType<typeof errorResponse> }
 	| { kind: "input_required"; response: InputRequiredResult };
 
@@ -160,6 +167,8 @@ function approvalPrompt(request: ApprovalRequest): ApprovalPrompt {
 					)?.approve_send === true,
 				deniedMessage:
 					"Email not sent. Approval was absent, expired, changed, or already consumed. Request a new approval from the user; never answer it on their behalf.",
+				declinedMessage:
+					"Email not sent. The user declined or dismissed the approval form, so this operation is closed and nothing was submitted. Do not ask again unless the user asks to send; use a new operationId if they do.",
 				expiredMessage:
 					"Email not sent. The approval was answered after it expired or after the server restarted; approvals last ten minutes. Call again with the same operationId and arguments to ask the user again; never answer it on their behalf.",
 			};
@@ -178,6 +187,8 @@ function approvalPrompt(request: ApprovalRequest): ApprovalPrompt {
 					)?.approve_attachment === true,
 				deniedMessage:
 					"Attachment not downloaded. Approval was absent, expired, changed, or already consumed.",
+				declinedMessage:
+					"Attachment not downloaded. The user declined or dismissed the approval form. Do not ask again unless the user asks for this attachment.",
 				expiredMessage:
 					"Attachment not downloaded. The approval was answered after it expired or after the server restarted; approvals last ten minutes. Call again to ask the user again.",
 			};
@@ -188,9 +199,12 @@ function approvalPrompt(request: ApprovalRequest): ApprovalPrompt {
 	}
 }
 
-function deniedDecision(message: string): ApprovalDecision {
+function deniedDecision(
+	kind: "denied" | "declined",
+	message: string,
+): ApprovalDecision {
 	return {
-		kind: "denied",
+		kind,
 		response: errorResponse(
 			new MailError("APPROVAL_DENIED", message, "new_approval"),
 		),
@@ -274,14 +288,14 @@ export function createApprovalController(): ApprovalController {
 		if (response.kind === "missing") {
 			return requestApproval(request, prompt, ctx);
 		}
-		const approved =
-			response.kind === "elicit" &&
-			response.action === "accept" &&
-			prompt.isAccepted(ctx) &&
-			wasPending &&
-			stateMatchesRequest(state, request);
-		if (approved) return { kind: "approved" };
+		const answersThisForm = wasPending && stateMatchesRequest(state, request);
+		if (response.kind === "elicit" && answersThisForm) {
+			if (response.action === "accept" && prompt.isAccepted(ctx))
+				return { kind: "approved" };
+			return deniedDecision("declined", prompt.declinedMessage);
+		}
 		return deniedDecision(
+			"denied",
 			UnverifiedStateSchema.safeParse(echoed).success
 				? prompt.expiredMessage
 				: prompt.deniedMessage,

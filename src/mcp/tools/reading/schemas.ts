@@ -3,13 +3,23 @@ import { SearchPageSchema } from "@/bridge/imap/reading/pagination.js";
 import { InboxActionNameSchema } from "@/mail/inbox/model.js";
 import { MessageSummarySchema } from "@/mail/message.js";
 import { BatchReadSchema } from "@/mail/reading/batch.js";
-import { NextOffsetSchema } from "@/mail/reading/list-page.js";
+import { MessageLinksPageFields } from "@/mail/reading/links.js";
+import { ListPageSchema, NextOffsetSchema } from "@/mail/reading/list-page.js";
 import { MessageViewSchema } from "@/mail/reading/view.js";
 import { ToolErrorSchema } from "@/shared/mail-error.js";
 
 /** The full reference lets follow-up tools reuse a read without search state. */
 export const GetMessageOutputSchema = z.union([
 	MessageViewSchema.extend({ mailbox: z.string() }),
+	ToolErrorSchema,
+]);
+export const MessageLinksOutputSchema = z.union([
+	z.object({
+		mailbox: z.string(),
+		uid: z.number().int().positive(),
+		uidValidity: z.string(),
+		...MessageLinksPageFields,
+	}),
 	ToolErrorSchema,
 ]);
 export const SearchOutputSchema = z.union([
@@ -22,6 +32,16 @@ export const BatchGetMessagesOutputSchema = z.union([
 	BatchReadSchema,
 	ToolErrorSchema,
 ]);
+export const ListMailboxesSchema = ListPageSchema.extend({
+	limit: z.number().int().min(1).max(100).default(50),
+	allowedOnly: z
+		.boolean()
+		.default(false)
+		.describe(
+			"True to list only mailboxes the read policy allows. Allowed mailboxes are always listed first.",
+		),
+});
+
 const MailboxSchema = z.object({
 	path: z.string(),
 	name: z.string(),
@@ -49,8 +69,12 @@ export const MailboxesOutputSchema = z.union([
 ]);
 
 const ThreadSummarySchema = MessageSummarySchema.extend({
-	bridgeInternalId: z.string().optional(),
-	bridgeExternalId: z.string().optional(),
+	bridgeExternalId: z
+		.string()
+		.optional()
+		.describe(
+			"Bridge's external message ID, present only when it differs from messageId.",
+		),
 	mailbox: z.string(),
 	messageId: z.string().optional(),
 	references: z.array(z.string()),
@@ -73,6 +97,7 @@ export const ThreadOutputSchema = z.union([
 				}),
 				ThreadSummarySchema.extend({
 					text: z.string(),
+					linkCount: MessageViewSchema.shape.linkCount,
 					bodyStatus: z.literal("included"),
 				}),
 			]),

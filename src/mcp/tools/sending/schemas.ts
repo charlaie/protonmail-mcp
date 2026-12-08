@@ -4,7 +4,15 @@ import { RetrySchema, ToolErrorSchema } from "@/shared/mail-error.js";
 
 const SendRecordOutputSchema = SendOperationSchema.omit({
 	requestHash: true,
-}).extend({ retry: RetrySchema });
+}).extend({
+	retry: RetrySchema,
+	note: z
+		.string()
+		.optional()
+		.describe(
+			"Plain guidance for a prepared operation that was never approved, naming the tool (send_draft, send_email or forward_email) to call again with the same operationId and arguments.",
+		),
+});
 export const SendOutputSchema = z.union([
 	SendRecordOutputSchema,
 	ToolErrorSchema,

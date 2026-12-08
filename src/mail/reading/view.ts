@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withoutBridgeInternalIds } from "@/bridge/imap/threads/identity.js";
 import { type GetMessageInput, GetMessageSchema } from "@/mail/identity.js";
 import {
 	type MessageContent,
@@ -7,6 +8,13 @@ import {
 	type OmittedEntries,
 } from "@/mail/message.js";
 import { MailError } from "@/shared/mail-error.js";
+import {
+	ANCHOR_MARK_PATTERN,
+	LinkCountSchema,
+	type LinkEntry,
+	numberAnchorMarks,
+	placeAnchorMarks,
+} from "./links.js";
 
 /**
  * Model-facing reads repeat metadata on every page and in every batch or
@@ -20,6 +28,8 @@ const READ_VIEW_LIMITS = {
 	entryChars: 320,
 	defaultTextChars: 4_000,
 	maxTextChars: 16_000,
+	// A default page also takes a remainder this short, so no call returns only a tail.
+	defaultTailChars: 500,
 };
 
 // A limit of 1 could stop before a surrogate pair and make no progress.
@@ -28,9 +38,9 @@ export const TextLimitSchema = z
 	.int()
 	.min(2)
 	.max(READ_VIEW_LIMITS.maxTextChars)
-	.default(READ_VIEW_LIMITS.defaultTextChars)
+	.optional()
 	.describe(
-		"Maximum body characters per page (UTF-16 units), default 4000, maximum 16000.",
+		"Maximum body characters per page (UTF-16 units), at most 16000. Omit for the default of 4000, which also includes a final remainder of up to 500 characters instead of leaving it for another page. An explicit value is honoured exactly.",
 	);
 
 export const TextPageFields = {
@@ -40,11 +50,13 @@ export const TextPageFields = {
 		.min(0)
 		.max(Number.MAX_SAFE_INTEGER)
 		.default(0)
-		.describe("UTF-16 offset; use textPage.nextOffset to continue."),
+		.describe(
+			"UTF-16 offset; use textPage.nextOffset to continue with the same textLimit.",
+		),
 	textLimit: TextLimitSchema,
 };
 export const ReadMessageSchema = GetMessageSchema.extend(TextPageFields);
-type TextPageRequest = { textOffset: number; textLimit: number };
+type TextPageRequest = { textOffset: number; textLimit?: number | undefined };
 
 export const TextPageSchema = z.object({
 	offset: z.number().int().nonnegative(),
@@ -60,6 +72,7 @@ export const MessageViewSchema = MessageSummarySchema.extend({
 	references: z.array(z.string()),
 	text: z.string(),
 	textPage: TextPageSchema,
+	linkCount: LinkCountSchema,
 });
 
 // Soft hyphens, joiners and zero-width marks: invisible, and legitimate only a few at a time.
@@ -70,6 +83,13 @@ const PADDING_RUN = new RegExp(
 );
 const INVISIBLE_MARK = new RegExp(`[${INVISIBLE_MARKS}]`, "g");
 const MIN_PADDING_MARKS = 4;
+// A lone soft hyphen or zero-width mark on its own line shows as an empty separator.
+const LINE_SPACE = " \\t\\u00A0\\u2007";
+const INVISIBLE_ONLY_LINE = new RegExp(
+	`^[${LINE_SPACE}]*[${INVISIBLE_MARKS}][${INVISIBLE_MARKS}${LINE_SPACE}]*(?:\\r?\\n|$)`,
+	"gm",
+);
+const PREHEADER_LOOKAHEAD_LINES = 3;
 
 /**
  * Marketing mail pads its preview line with hundreds of invisible characters,
@@ -78,18 +98,126 @@ const MIN_PADDING_MARKS = 4;
  * composition quotes the message as it was written.
  */
 export function withoutInvisiblePadding(text: string) {
-	return text.replace(PADDING_RUN, (run, offset: number) => {
-		if ((run.match(INVISIBLE_MARK)?.length ?? 0) < MIN_PADDING_MARKS)
-			return run;
-		const before = text[offset - 1];
-		const after = text[offset + run.length];
-		const atEdge =
-			before === undefined ||
-			/\s/.test(before) ||
-			after === undefined ||
-			/[\r\n]/.test(after);
-		return atEdge ? "" : " ";
-	});
+	return text
+		.replace(PADDING_RUN, (run, offset: number) => {
+			if ((run.match(INVISIBLE_MARK)?.length ?? 0) < MIN_PADDING_MARKS)
+				return run;
+			const before = text[offset - 1];
+			const after = text[offset + run.length];
+			const atEdge =
+				before === undefined ||
+				/\s/.test(before) ||
+				after === undefined ||
+				/[\r\n]/.test(after);
+			return atEdge ? "" : " ";
+		})
+		.replace(INVISIBLE_ONLY_LINE, "");
+}
+
+/**
+ * Newsletters repeat their hidden preview text as the first visible
+ * paragraph. When one of the next few lines repeats the first line, one copy
+ * is dropped so the text appears once: the repeat, unless only the repeat
+ * holds link marks, which must survive.
+ */
+function withoutRepeatedPreheader(text: string) {
+	const lines = text.split("\n");
+	const normalized = (line: string | undefined) =>
+		(line ?? "").replace(ANCHOR_MARK_PATTERN, "").replace(/\s+/g, " ").trim();
+	const hasMarks = (line: string | undefined) =>
+		(line ?? "").search(ANCHOR_MARK_PATTERN) >= 0;
+	const first = lines.findIndex((line) => normalized(line) !== "");
+	if (first < 0) return text;
+	const preview = normalized(lines[first]);
+	let compared = 0;
+	for (let index = first + 1; index < lines.length; index++) {
+		const line = normalized(lines[index]);
+		if (line === "") continue;
+		if (line === preview) {
+			const dropped =
+				hasMarks(lines[index]) && !hasMarks(lines[first]) ? first : index;
+			lines.splice(dropped, 1);
+			// Keep a single blank line where the copy was.
+			if (
+				normalized(lines[dropped - 1]) === "" &&
+				normalized(lines[dropped]) === ""
+			)
+				lines.splice(dropped, 1);
+			return lines.join("\n");
+		}
+		if (++compared >= PREHEADER_LOOKAHEAD_LINES) break;
+	}
+	return text;
+}
+
+/**
+ * Padding and repeated preheaders leave empty blocks, and converted
+ * layouts leave trailing spaces and lines of spaces; keep one blank line.
+ */
+function withoutBlankRuns(text: string) {
+	return text.replace(/[^\S\n]+$/gm, "").replace(/\n(?:\n){2,}/g, "\n\n");
+}
+
+// A list number ("1." or "1)") or bullet left alone on its line.
+const LIST_MARKER_LINE = /^([^\S\n]*)(\d{1,3}[.)]|[*•◦▪‣∙·–-])[^\S\n]*$/;
+// Lines from a marker to its item: the item may follow one blank line.
+const LIST_MARKER_GAP = 2;
+
+/**
+ * Converted lists can put a marker on one line and its item on the next, or
+ * after a blank line. Join them when that line is not another marker; a bare
+ * number without "." or ")" is never treated as a marker.
+ */
+function withListMarkersJoined(text: string) {
+	const lines = text.split("\n");
+	for (let index = 0; index < lines.length; index++) {
+		const marker = LIST_MARKER_LINE.exec(lines[index] ?? "");
+		if (!marker) continue;
+		let next = index + 1;
+		while (
+			next < lines.length &&
+			next - index <= LIST_MARKER_GAP &&
+			(lines[next] ?? "").trim() === ""
+		)
+			next++;
+		const item = lines[next];
+		if (item === undefined || item.trim() === "" || LIST_MARKER_LINE.test(item))
+			continue;
+		lines.splice(
+			index,
+			next - index + 1,
+			`${marker[1]}${marker[2]} ${item.trimStart()}`,
+		);
+	}
+	return lines.join("\n");
+}
+
+export type ReaderText = {
+	text: string;
+	/** Numbered links of a converted HTML body, when it has any. */
+	links?: LinkEntry[];
+};
+
+/**
+ * The model-facing body. Bodies converted from HTML carry a marker [n] after
+ * each link, drop a repeated preheader, collapse empty lines and rejoin split
+ * list markers; real text/plain bodies keep their text and lines. Both lose
+ * invisible padding. Composition and forwarding use message.text instead.
+ */
+export function readerText(
+	message: Pick<MessageContent, "text" | "convertedHtml">,
+): ReaderText {
+	const html = message.convertedHtml;
+	if (!html) return { text: withoutInvisiblePadding(message.text) };
+	const cleaned = withListMarkersJoined(
+		withoutBlankRuns(
+			withoutRepeatedPreheader(
+				withoutInvisiblePadding(placeAnchorMarks(html.marked, html.anchors)),
+			),
+		),
+	).trim();
+	const { text, links } = numberAnchorMarks(cleaned, html.anchors);
+	return links.length > 0 ? { text, links } : { text };
 }
 
 function splitsSurrogatePair(text: string, offset: number) {
@@ -150,8 +278,9 @@ export function boundedMessage<Message extends BoundableMessage>(
 			.map((value) => clip(value, READ_VIEW_LIMITS.entryChars));
 	}
 	if (message.references) {
-		// The newest references name the closest ancestors.
-		const { references } = message;
+		// The newest references name the closest ancestors. Bridge's synthetic
+		// internal IDs repeat bridgeInternalId and mean nothing outside Bridge.
+		const references = withoutBridgeInternalIds(message.references);
 		if (references.length > READ_VIEW_LIMITS.references)
 			omitted.references = references.length - READ_VIEW_LIMITS.references;
 		changes.references = references
@@ -203,9 +332,12 @@ export function threadMessagePage<
 	return messages.filter((_, index) => selected.has(index));
 }
 
-/** Returns one page of body text without splitting a surrogate pair. */
+/**
+ * Returns one page of body text without splitting a surrogate pair. With the
+ * default limit, a remainder of up to defaultTailChars joins the page.
+ */
 export function pageText(text: string, request: TextPageRequest) {
-	const { textOffset: offset, textLimit } = request;
+	const { textOffset: offset } = request;
 	if (offset > text.length || splitsSurrogatePair(text, offset)) {
 		throw new MailError(
 			"INVALID_INPUT",
@@ -213,7 +345,13 @@ export function pageText(text: string, request: TextPageRequest) {
 			"safe",
 		);
 	}
-	let end = Math.min(text.length, offset + textLimit);
+	const limit = request.textLimit ?? READ_VIEW_LIMITS.defaultTextChars;
+	const tail =
+		request.textLimit === undefined ? READ_VIEW_LIMITS.defaultTailChars : 0;
+	let end =
+		text.length - offset <= limit + tail
+			? text.length
+			: Math.min(text.length, offset + limit);
 	if (splitsSurrogatePair(text, end)) end--;
 	return {
 		text: text.slice(offset, end),
@@ -230,7 +368,15 @@ export function messageView(
 	message: MessageContent,
 	request: TextPageRequest,
 ): z.infer<typeof MessageViewSchema> {
-	const { headers, addresses, text, ...summary } = message;
+	const {
+		headers,
+		addresses,
+		text: _text,
+		convertedHtml: _convertedHtml,
+		...summary
+	} = message;
+	const body = readerText(message);
+	const page = pageText(body.text, request);
 	return {
 		...boundedMessage({
 			...summary,
@@ -239,6 +385,7 @@ export function messageView(
 			inReplyTo: headers.inReplyTo,
 			references: headers.references,
 		}),
-		...pageText(withoutInvisiblePadding(text), request),
+		...page,
+		...(body.links ? { linkCount: body.links.length } : {}),
 	};
 }

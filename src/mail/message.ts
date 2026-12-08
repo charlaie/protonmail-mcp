@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { GetMessageSchema } from "./identity.js";
+import { HtmlAnchorSchema } from "./reading/links.js";
 
 export function withinMessageReadLimit(size: number | undefined) {
 	return (
@@ -33,7 +34,10 @@ export const MessageSummarySchema = z.object({
 	to: z.array(z.string()),
 	cc: z.array(z.string()),
 	date: z.iso.datetime().optional(),
-	flags: z.array(z.string()),
+	flags: z
+		.array(z.string())
+		.describe("IMAP flags such as \\Seen and \\Flagged, without \\Recent."),
+	unread: z.boolean().describe("True when the message has no \\Seen flag."),
 	size: z.number().optional(),
 	attachmentCount: z
 		.number()
@@ -64,7 +68,15 @@ const MessageBodySchema = MessageSummarySchema.extend({
 		bcc: z.array(z.string()),
 		replyTo: z.array(z.string()),
 	}),
+	/** The complete body as composition quotes it. */
 	text: z.string(),
+	/**
+	 * Present when text was converted from an HTML-only body: the text with a
+	 * mark after each link, and the links, for model-facing reads.
+	 */
+	convertedHtml: z
+		.object({ marked: z.string(), anchors: z.array(HtmlAnchorSchema) })
+		.optional(),
 });
 
 export type MessageSummary = z.infer<typeof MessageSummarySchema>;

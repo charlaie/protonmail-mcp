@@ -2,6 +2,7 @@ import type { FetchMessageObject } from "imapflow";
 import { simpleParser } from "mailparser";
 import type { MessageCache } from "@/bridge/imap/reading/cache.js";
 import {
+	attachmentCounts,
 	checkUidValidity,
 	type MessageFilter,
 	parseMessageIds,
@@ -14,7 +15,7 @@ import type { GetThreadInput } from "@/bridge/imap/reading/requests.js";
 import { messageSummary } from "@/bridge/imap/serializers.js";
 import type { ImapClient } from "@/bridge/imap/session.js";
 import type { MessageContent } from "@/mail/message.js";
-import { withoutInvisiblePadding } from "@/mail/reading/view.js";
+import { readerText } from "@/mail/reading/view.js";
 import {
 	bridgeThreadIdentity,
 	normalizeThreadId,
@@ -30,7 +31,11 @@ export type ThreadLookupInput = Omit<GetThreadInput, "mailboxes"> & {
 type ThreadMessage = Awaited<ReturnType<typeof toThreadMessage>>;
 
 type ThreadMessageContent =
-	| (ThreadMessage & { text: string; bodyStatus: "included" })
+	| (ThreadMessage & {
+			text: string;
+			linkCount?: number;
+			bodyStatus: "included";
+	  })
 	| (ThreadMessage & { bodyStatus: "unavailable"; reason: string });
 
 const THREAD_BODY_LIMIT = 32_000;
@@ -352,13 +357,15 @@ async function readThreadBodies(
 		}
 
 		const result = await readMessage(client, message, accepts, cache);
-		const text =
-			result.kind === "found"
-				? withoutInvisiblePadding(result.value.text)
-				: undefined;
-		if (text !== undefined && text.length <= remainingCharacters) {
-			remainingCharacters -= text.length;
-			messages.push({ ...message, text, bodyStatus: "included" });
+		const body = result.kind === "found" ? readerText(result.value) : undefined;
+		if (body !== undefined && body.text.length <= remainingCharacters) {
+			remainingCharacters -= body.text.length;
+			messages.push({
+				...message,
+				text: body.text,
+				...(body.links ? { linkCount: body.links.length } : {}),
+				bodyStatus: "included",
+			});
 			continue;
 		}
 
@@ -367,6 +374,38 @@ async function readThreadBodies(
 	}
 
 	return { messages: messages.reverse() };
+}
+
+/**
+ * Structure is fetched only for returned members, one mailbox at a time, so
+ * discovery stays cheap. A member whose mailbox changed UIDVALIDITY since
+ * discovery keeps no count.
+ */
+async function withAttachmentCounts(
+	client: ImapClient,
+	members: ThreadMessage[],
+): Promise<ThreadMessage[]> {
+	const counts = new Map<string, number | undefined>();
+	for (const mailbox of new Set(members.map((member) => member.mailbox))) {
+		const selected = await client.mailboxOpen(mailbox, { readOnly: true });
+		const uidValidity = selected.uidValidity.toString();
+		const uids = members
+			.filter(
+				(member) =>
+					member.mailbox === mailbox && member.uidValidity === uidValidity,
+			)
+			.map((member) => member.uid);
+		for (const [uid, count] of await attachmentCounts(client, uids))
+			counts.set(messageLocation(mailbox, uid), count);
+	}
+	return members.map((member) => {
+		const attachmentCount = counts.get(
+			messageLocation(member.mailbox, member.uid),
+		);
+		return attachmentCount === undefined
+			? member
+			: { ...member, attachmentCount };
+	});
 }
 
 function withoutBodies(summaries: ThreadMessage[]) {
@@ -420,7 +459,10 @@ export async function getThread(
 		accepts,
 	);
 
-	const summaries = thread.newest(anchor, input.limit);
+	const summaries = await withAttachmentCounts(
+		client,
+		thread.newest(anchor, input.limit),
+	);
 	const contents = input.includeText
 		? await readThreadBodies(client, summaries, accepts, cache)
 		: withoutBodies(summaries);

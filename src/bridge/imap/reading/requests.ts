@@ -6,13 +6,31 @@ import {
 	UidValiditySchema,
 } from "@/mail/identity.js";
 
+export const MAX_SEARCH_MAILBOXES = 25;
+/** mailboxes: "allowed" searches at most this many; each page scans every one. */
+export const MAX_ALLOWED_SEARCH_MAILBOXES = 100;
+export const ALLOWED_MAILBOXES = "allowed";
+/** A cursor holding 100 mailbox states with 20-digit UIDVALIDITY values fits. */
+export const MAX_SEARCH_CURSOR_CHARS = 6_144;
+
 const DateStringSchema = z.iso
 	.date()
 	.describe("Calendar date in YYYY-MM-DD format.");
 
 export const SearchMessagesSchema = z
 	.object({
-		mailbox: MailboxSchema,
+		mailbox: MailboxSchema.optional().describe(
+			"Mailbox/folder path to search. Give either mailbox or mailboxes.",
+		),
+		mailboxes: z
+			.union([
+				z.array(MailboxSchema).min(1).max(MAX_SEARCH_MAILBOXES),
+				z.literal(ALLOWED_MAILBOXES),
+			])
+			.optional()
+			.describe(
+				'Search several mailboxes in one call instead of mailbox, merged newest first: up to 25 paths, each allowed by the read policy, or "allowed" for every selectable mailbox the read policy allows (at most 100).',
+			),
 		query: z
 			.string()
 			.min(1)
@@ -60,10 +78,10 @@ export const SearchMessagesSchema = z
 		cursor: z
 			.string()
 			.min(1)
-			.max(2048)
+			.max(MAX_SEARCH_CURSOR_CHARS)
 			.optional()
 			.describe(
-				"Opaque nextCursor from a previous page. Repeat the same filters, projection and limit. Omit to restart.",
+				"Opaque nextCursor from a previous page. Repeat the same mailbox or mailboxes, filters, projection and limit. Omit to restart.",
 			),
 		limit: z
 			.number()
@@ -76,6 +94,15 @@ export const SearchMessagesSchema = z
 	.refine(
 		(input) => !input.since || !input.before || input.since < input.before,
 		{ path: ["before"], message: "before must be later than since." },
+	)
+	.refine(
+		(input) =>
+			(input.mailbox === undefined) !== (input.mailboxes === undefined),
+		{
+			path: ["mailbox"],
+			message:
+				'Give exactly one of mailbox or mailboxes. mailboxes takes a list of paths or "allowed" for every mailbox the read policy allows.',
+		},
 	);
 
 export const GetThreadSchema = z.object({
@@ -111,3 +138,20 @@ export const GetThreadSchema = z.object({
 
 export type SearchMessagesInput = z.infer<typeof SearchMessagesSchema>;
 export type GetThreadInput = z.infer<typeof GetThreadSchema>;
+
+/**
+ * The mailboxes one search covers, in request order without repeats. For
+ * mailboxes: "allowed", the caller resolves the policy's searchable set.
+ */
+export function searchMailboxes(
+	input: SearchMessagesInput,
+	allowedMailboxes?: string[],
+) {
+	if (input.mailbox !== undefined) return [input.mailbox];
+	if (input.mailboxes === ALLOWED_MAILBOXES) {
+		if (!allowedMailboxes)
+			throw new Error("The allowed mailboxes were not resolved for search.");
+		return [...new Set(allowedMailboxes)];
+	}
+	return [...new Set(input.mailboxes ?? [])];
+}
