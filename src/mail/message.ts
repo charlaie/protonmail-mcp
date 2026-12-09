@@ -60,6 +60,8 @@ const MessageBodySchema = MessageSummarySchema.extend({
 		date: z.iso.datetime().optional(),
 		inReplyTo: z.string().optional(),
 		references: z.array(z.string()),
+		/** List-Unsubscribe targets, schemes kept; untrusted sender data. */
+		listUnsubscribe: z.array(z.string()).optional(),
 	}),
 	addresses: z.object({
 		from: z.array(z.string()),

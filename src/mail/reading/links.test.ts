@@ -1,6 +1,10 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { type LinkEntry, messageLinksPage } from "./links.js";
+import {
+	isGenericLinkText,
+	type LinkEntry,
+	messageLinksPage,
+} from "./links.js";
 
 const links = (count: number): LinkEntry[] =>
 	Array.from({ length: count }, (_, index) => ({
@@ -77,4 +81,24 @@ test("over-long URLs are reported as left out and labels are cut", () => {
 		{ n: 2, text: "Huge", reason: "url_too_long", urlChars: 2_120 },
 	]);
 	assert.equal(page.links.length, 1);
+});
+
+test("generic link text is stock wording, a bare number or under three characters", () => {
+	for (const text of [
+		"here",
+		"Click HERE!",
+		"Read more »",
+		"image",
+		"42",
+		"→",
+		"Go",
+	])
+		assert.equal(isGenericLinkText(text), true, text);
+	for (const text of [
+		"Unsubscribe",
+		"our privacy notice",
+		"Order 42",
+		"Yes please",
+	])
+		assert.equal(isGenericLinkText(text), false, text);
 });

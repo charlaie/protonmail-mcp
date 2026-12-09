@@ -8,12 +8,13 @@ import {
 	type OmittedEntries,
 } from "@/mail/message.js";
 import { MailError } from "@/shared/mail-error.js";
+import { INVISIBLE_MARKS } from "./invisible.js";
 import {
 	ANCHOR_MARK_PATTERN,
 	LinkCountSchema,
 	type LinkEntry,
-	numberAnchorMarks,
 	placeAnchorMarks,
+	resolveAnchorMarks,
 } from "./links.js";
 
 /**
@@ -40,7 +41,7 @@ export const TextLimitSchema = z
 	.max(READ_VIEW_LIMITS.maxTextChars)
 	.optional()
 	.describe(
-		"Maximum body characters per page (UTF-16 units), at most 16000. Omit for the default of 4000, which also includes a final remainder of up to 500 characters instead of leaving it for another page. An explicit value is honoured exactly.",
+		"Maximum body characters per page (UTF-16 units), at most 16000. Omit for the default of 4000, which also includes a final remainder of up to 500 characters instead of leaving it for another page. A page is never longer than the limit, but may end up to 80 characters earlier at a word break or to keep a link marker whole.",
 	);
 
 export const TextPageFields = {
@@ -75,8 +76,6 @@ export const MessageViewSchema = MessageSummarySchema.extend({
 	linkCount: LinkCountSchema,
 });
 
-// Soft hyphens, joiners and zero-width marks: invisible, and legitimate only a few at a time.
-const INVISIBLE_MARKS = "\\u00AD\\u034F\\u180E\\u200B-\\u200D\\u2060\\uFEFF";
 const PADDING_RUN = new RegExp(
 	`[${INVISIBLE_MARKS}][${INVISIBLE_MARKS} \\t\\u00A0\\u2007]*`,
 	"g",
@@ -158,15 +157,17 @@ function withoutBlankRuns(text: string) {
 	return text.replace(/[^\S\n]+$/gm, "").replace(/\n(?:\n){2,}/g, "\n\n");
 }
 
-// A list number ("1." or "1)") or bullet left alone on its line.
-const LIST_MARKER_LINE = /^([^\S\n]*)(\d{1,3}[.)]|[*•◦▪‣∙·–-])[^\S\n]*$/;
+// A list label left alone on its line: a number, letter or short roman
+// numeral followed by "." or ")" or in parentheses ("1.", "a)", "(iv)"), or a bullet.
+const LIST_MARKER_LINE =
+	/^([^\S\n]*)(\(?(?:\d{1,3}|[a-z]|[ivxlc]{1,6})\)|(?:\d{1,3}|[a-z]|[ivxlc]{1,6})\.|[*•◦▪‣∙·–-])[^\S\n]*$/i;
 // Lines from a marker to its item: the item may follow one blank line.
 const LIST_MARKER_GAP = 2;
 
 /**
  * Converted lists can put a marker on one line and its item on the next, or
  * after a blank line. Join them when that line is not another marker; a bare
- * number without "." or ")" is never treated as a marker.
+ * number or letter without "." or ")" is never treated as a marker.
  */
 function withListMarkersJoined(text: string) {
 	const lines = text.split("\n");
@@ -199,8 +200,8 @@ export type ReaderText = {
 };
 
 /**
- * The model-facing body. Bodies converted from HTML carry a marker [n] after
- * each link, drop a repeated preheader, collapse empty lines and rejoin split
+ * The model-facing body. Bodies converted from HTML carry link markers (see
+ * links.ts), drop a repeated preheader, collapse empty lines and rejoin split
  * list markers; real text/plain bodies keep their text and lines. Both lose
  * invisible padding. Composition and forwarding use message.text instead.
  */
@@ -209,15 +210,14 @@ export function readerText(
 ): ReaderText {
 	const html = message.convertedHtml;
 	if (!html) return { text: withoutInvisiblePadding(message.text) };
-	const cleaned = withListMarkersJoined(
-		withoutBlankRuns(
-			withoutRepeatedPreheader(
-				withoutInvisiblePadding(placeAnchorMarks(html.marked, html.anchors)),
-			),
-		),
-	).trim();
-	const { text, links } = numberAnchorMarks(cleaned, html.anchors);
-	return links.length > 0 ? { text, links } : { text };
+	const marked = withoutRepeatedPreheader(
+		withoutInvisiblePadding(placeAnchorMarks(html.marked, html.anchors)),
+	);
+	// Silent links leave their lines once resolved, so blank runs and list
+	// labels are settled afterwards.
+	const { text, links } = resolveAnchorMarks(marked, html.anchors);
+	const cleaned = withListMarkersJoined(withoutBlankRuns(text)).trim();
+	return links.length > 0 ? { text: cleaned, links } : { text: cleaned };
 }
 
 function splitsSurrogatePair(text: string, offset: number) {
@@ -332,9 +332,43 @@ export function threadMessagePage<
 	return messages.filter((_, index) => selected.has(index));
 }
 
+// A page ends at a word break this close before its limit, if there is one.
+const WORD_BREAK_LOOKBACK = 80;
+// Link markers, with a picture's label, stay whole and beside the word before them.
+const MARKER_SPAN = /\[image: [^\]\n]*\] \[\d+\]|\[\d+\]/g;
+const MAX_MARKER_CHARS = 128;
+
+/** Where a page that would end at `end` ends instead: after whitespace, outside markers. */
+function pageBreak(text: string, offset: number, end: number) {
+	const from = Math.max(offset, end - WORD_BREAK_LOOKBACK - MAX_MARKER_CHARS);
+	const spans = [
+		...text.slice(from, end + MAX_MARKER_CHARS).matchAll(MARKER_SPAN),
+	].map((match) => ({
+		start: from + match.index,
+		end: from + match.index + match[0].length,
+	}));
+	const splitsMarker = (at: number) =>
+		spans.some((span) => span.start < at && at < span.end);
+	const floor = Math.max(offset + 1, end - WORD_BREAK_LOOKBACK);
+	for (let at = end; at >= floor; at--)
+		if (
+			/\s/.test(text[at - 1] ?? "") &&
+			!/\s/.test(text[at] ?? "") &&
+			!splitsMarker(at) &&
+			!spans.some((span) => span.start === at)
+		)
+			return at;
+	// No word break nearby: still keep a marker whole when the page can.
+	const marker = spans.find((span) => span.start < end && end < span.end);
+	return marker && marker.start > offset ? marker.start : end;
+}
+
 /**
- * Returns one page of body text without splitting a surrogate pair. With the
- * default limit, a remainder of up to defaultTailChars joins the page.
+ * Returns one page of body text. A page ends after whitespace within 80
+ * characters before its limit when there is one, never inside a link marker
+ * or between a marker and the word before it, and never inside a surrogate
+ * pair; it is never longer than the limit. With the default limit, a
+ * remainder of up to defaultTailChars joins the page.
  */
 export function pageText(text: string, request: TextPageRequest) {
 	const { textOffset: offset } = request;
@@ -351,7 +385,7 @@ export function pageText(text: string, request: TextPageRequest) {
 	let end =
 		text.length - offset <= limit + tail
 			? text.length
-			: Math.min(text.length, offset + limit);
+			: pageBreak(text, offset, Math.min(text.length, offset + limit));
 	if (splitsSurrogatePair(text, end)) end--;
 	return {
 		text: text.slice(offset, end),

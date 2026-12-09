@@ -49,7 +49,7 @@ test("lines holding only invisible marks are dropped", () => {
 	);
 });
 
-test("default pages take a short remainder; explicit limits are exact", () => {
+test("default pages take a short remainder; explicit limits are maximums", () => {
 	const text = "x".repeat(4_056);
 	assert.deepEqual(pageText(text, { textOffset: 0 }).textPage, {
 		offset: 0,
@@ -64,6 +64,7 @@ test("default pages take a short remainder; explicit limits are exact", () => {
 			totalChars: 4_056,
 			nextOffset: 4_000,
 		},
+		"without whitespace nearby the page ends at the limit",
 	);
 	const longer = "x".repeat(4_501);
 	assert.equal(pageText(longer, { textOffset: 0 }).textPage.nextOffset, 4_000);
@@ -80,24 +81,70 @@ test("default pages take a short remainder; explicit limits are exact", () => {
 	);
 });
 
+/** Follows nextOffset to the end and checks each page against the limit. */
+function pages(text: string, textLimit?: number) {
+	const parts: string[] = [];
+	let offset: number | null = 0;
+	while (offset !== null) {
+		const page = pageText(text, { textOffset: offset, textLimit });
+		if (textLimit !== undefined) assert.ok(page.text.length <= textLimit);
+		parts.push(page.text);
+		offset = page.textPage.nextOffset;
+	}
+	assert.equal(parts.join(""), text, "pages join back to the full text");
+	return parts;
+}
+
+test("pages end at a word break and keep link markers whole", () => {
+	const words = `${"Some words here ".repeat(4)}Download the Guide [42] now`;
+	const parts = pages(words, words.indexOf("Download") + 5);
+	assert.ok(parts[0]?.endsWith("here "), JSON.stringify(parts));
+	assert.ok(parts[1]?.startsWith("Download"));
+
+	const marker = `${"word ".repeat(10)}Read the Guide [42] and [image: Spring sale] [7] end`;
+	for (let limit = 2; limit < marker.length; limit++)
+		for (const part of pages(marker, limit)) {
+			// Below the picture label's length a page cannot hold it whole.
+			if (limit < "[image: Spring sale] [7]".length) continue;
+			assert.doesNotMatch(part, /\[[^\]]*$/, `limit ${limit}: ${part}`);
+			assert.doesNotMatch(part, /^[^[]*\]/, `limit ${limit}: ${part}`);
+		}
+	for (const limit of [24, 30, 45, 60])
+		for (const part of pages(marker, limit)) {
+			assert.doesNotMatch(
+				part,
+				/^\[\d+\]/,
+				"a marker stays with the word before it",
+			);
+			assert.doesNotMatch(
+				part,
+				/\[image: [^\]]*$/,
+				"a picture label stays whole",
+			);
+		}
+
+	const flowing = "lorem ipsum ".repeat(1_000);
+	for (const part of pages(flowing).slice(0, -1))
+		assert.ok(part.endsWith(" "), "default pages end at a word break too");
+
+	const glued = "x".repeat(200);
+	assert.equal(
+		pageText(`${glued} ${glued}`, { textOffset: 0, textLimit: 300 }).textPage
+			.nextOffset,
+		300,
+		"a word break more than 80 characters back is not used",
+	);
+});
+
 const m = (index: number) => `\uE000${index}\uE001`;
 
-test("converted HTML always carries link markers; text/plain bodies never do", () => {
+test("converted HTML carries link markers; text/plain bodies never do", () => {
 	const anchors = [
-		{
-			url: "https://example.com/pay",
-			text: "",
-			visible: false,
-			imageAlt: "Pay now",
-		},
-		{ url: "https://example.com/pay", text: "Pay", visible: false },
-		{ url: "https://example.com/x", text: "", visible: false, imageAlt: "" },
-		{
-			url: "https://example.com/",
-			text: "https://example.com/",
-			visible: true,
-		},
-		{ url: "https://example.com/unsub", text: "Unsubscribe", visible: false },
+		{ url: "https://example.com/pay", text: "", imageAlt: "Pay now" },
+		{ url: "https://example.com/pay", text: "Pay" },
+		{ url: "https://example.com/x", text: "", imageAlt: "" },
+		{ url: "https://example.com/", text: "https://example.com/" },
+		{ url: "https://example.com/unsub", text: "Unsubscribe" },
 	];
 	const body = readerText({
 		text: "composition text is not used for reads",
@@ -106,22 +153,30 @@ test("converted HTML always carries link markers; text/plain bodies never do", (
 			anchors,
 		},
 	});
-	assert.deepEqual(body, {
-		text: "Big sale today\n\n[1] Pay [1]\n\n[2]\n\nSee https://example.com/ [3]\n\nFooter Unsubscribe [4]",
-		links: [
-			{ n: 1, text: "Pay", url: "https://example.com/pay" },
-			{ n: 2, text: "image", url: "https://example.com/x" },
-			{ n: 3, text: "https://example.com/", url: "https://example.com/" },
-			{ n: 4, text: "Unsubscribe", url: "https://example.com/unsub" },
+	assert.equal(
+		body.text,
+		"Big sale today\n\n[image: Pay now] Pay [1]\n\nSee https://example.com/ [3]\n\nFooter Unsubscribe [4]",
+	);
+	assert.deepEqual(
+		body.links?.map(({ n, text, url }) => [n, text, url]),
+		[
+			[1, "Pay", "https://example.com/pay"],
+			[2, "image", "https://example.com/x"],
+			[3, "https://example.com/", "https://example.com/"],
+			[4, "Unsubscribe", "https://example.com/unsub"],
 		],
-	});
+		"a picture without alt text has no marker but keeps its number",
+	);
 	assert.deepEqual(
 		readerText({
 			text: "unused",
 			convertedHtml: { marked: `Buy ${m(0)}`, anchors: anchors.slice(0, 1) },
-		}).links,
-		[{ n: 1, text: "Pay now", url: "https://example.com/pay" }],
-		"a picture-only link is labelled by its alt text",
+		}),
+		{
+			text: "Buy [image: Pay now] [1]",
+			links: [{ n: 1, text: "Pay now", url: "https://example.com/pay" }],
+		},
+		"a described picture link shows its alt text and marker",
 	);
 	assert.deepEqual(
 		readerText({
@@ -145,9 +200,7 @@ test("sender text that looks like a marker is escaped and never numbered", () =>
 		text: "unused",
 		convertedHtml: {
 			marked: `See note [1] and [22]. Read more${m(0)} [ 3 ] [x]`,
-			anchors: [
-				{ url: "https://example.com/more", text: "Read more", visible: false },
-			],
+			anchors: [{ url: "https://example.com/more", text: "Read more" }],
 		},
 	});
 	assert.equal(body.text, "See note \\[1] and \\[22]. Read more [1] [ 3 ] [x]");
@@ -158,24 +211,29 @@ test("sender text that looks like a marker is escaped and never numbered", () =>
 	);
 });
 
-test("markers are numbered after cleanup, so every number appears in the text", () => {
+test("links are numbered in document order, so a number means the same link on every page", () => {
 	const body = readerText({
 		text: "unused",
 		convertedHtml: {
 			marked: `Weekly picks${m(0)}\n\nWeekly picks${m(1)}\n\nShop${m(2)}`,
 			anchors: [
-				{ url: "https://example.com/a", text: "Weekly picks", visible: false },
-				{ url: "https://example.com/b", text: "Weekly picks", visible: false },
-				{ url: "https://example.com/c", text: "Shop", visible: false },
+				{ url: "https://example.com/a", text: "Weekly picks" },
+				{ url: "https://example.com/b", text: "Weekly picks" },
+				{ url: "https://example.com/c", text: "Shop" },
 			],
 		},
 	});
-	assert.equal(body.text, "Weekly picks [1]\n\nShop [2]");
+	assert.equal(
+		body.text,
+		"Weekly picks [1]\n\nShop [3]",
+		"the dropped repeat keeps its number in the list only",
+	);
 	assert.deepEqual(
 		body.links?.map(({ n, url }) => [n, url]),
 		[
 			[1, "https://example.com/a"],
-			[2, "https://example.com/c"],
+			[2, "https://example.com/b"],
+			[3, "https://example.com/c"],
 		],
 	);
 });
@@ -185,13 +243,13 @@ test("converted text collapses blank-looking lines and joins bare list markers",
 		text: "unused",
 		convertedHtml: {
 			marked:
-				"Steps  \n \t \n\u00A0\n   \n1.\n\n\n\nFirst step\n2)\nSecond step\n-\n-\nItem\n12\nNot a marker\n\u2022",
+				"Steps  \n \t \n\u00A0\n   \n1.\n\n\n\nFirst step\n2)\nSecond step\n-\n-\nItem\n12\nNot a marker\n(iv)\n\nFourth\nb)\nSecond letter\n(B)\nCapital\nab.\nNot a label\n(i)\n(ii)\n\u2022",
 			anchors: [],
 		},
 	});
 	assert.equal(
 		body.text,
-		"Steps\n\n1. First step\n2) Second step\n-\n- Item\n12\nNot a marker\n\u2022",
+		"Steps\n\n1. First step\n2) Second step\n-\n- Item\n12\nNot a marker\n(iv) Fourth\nb) Second letter\n(B) Capital\nab.\nNot a label\n(i)\n(ii)\n\u2022",
 	);
 	const plain = "1.\n\nFirst\n   \nSecond";
 	assert.equal(

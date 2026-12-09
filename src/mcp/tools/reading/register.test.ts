@@ -771,10 +771,10 @@ test("search guidance names only a reading tool this session offers", async (t) 
 	assert.match(page.hint ?? "", /classify the candidates with get_message\./);
 });
 
-function htmlMessage(uid: number, html: string) {
+function htmlMessage(uid: number, html: string, headers = "") {
 	const message = fixtureMessage(uid);
 	const source = Buffer.from(
-		`From: trusted@example.com\r\nMessage-ID: <message-${uid}@example.com>\r\nContent-Type: text/html; charset=utf-8\r\n\r\n${html}`,
+		`From: trusted@example.com\r\nMessage-ID: <message-${uid}@example.com>\r\n${headers}Content-Type: text/html; charset=utf-8\r\n\r\n${html}`,
 	);
 	return { ...message, source, size: source.length };
 }
@@ -917,7 +917,10 @@ test("HTML bodies carry stable link markers that get_message_links resolves", as
 		offset = page.textPage.nextOffset;
 	}
 	const text = parts.join("");
-	assert.ok(text.startsWith("Weekly picks\n[1]\n\nItem 0 details [2]"));
+	assert.ok(
+		text.startsWith("Weekly picks\n\nItem 0 details [2]"),
+		"the logo link without alt text has no marker",
+	);
 	assert.ok(text.includes("Item 7 details [9]"));
 	assert.ok(!text.includes("track.example.com"));
 	assert.ok(
@@ -947,6 +950,7 @@ test("HTML bodies carry stable link markers that get_message_links resolves", as
 				n: 9,
 				text: "details",
 				url: `https://track.example.com/r?id=7&campaign=${"x".repeat(40)}`,
+				context: "Item 6 details [8] Item 7 details [9]",
 			},
 		],
 		unknownNumbers: [500],
@@ -975,7 +979,11 @@ test("HTML bodies carry stable link markers that get_message_links resolves", as
 	);
 	const item = batch.items[0];
 	assert.ok(item?.kind === "found");
-	assert.equal(item.message.text, text.slice(0, 1_000));
+	assert.equal(
+		item.message.text,
+		parts[0],
+		"the batch page is the first get_message page",
+	);
 	assert.equal(item.message.linkCount, 121);
 });
 
@@ -1141,7 +1149,7 @@ test("thread bodies carry link markers that get_message_links resolves", async (
 	assert.ok("messages" in thread);
 	const message = thread.messages[0];
 	assert.ok(message?.bodyStatus === "included");
-	assert.equal(message.text, "Read this [1]\n\n[2]");
+	assert.equal(message.text, "Read this [1]\n\n[image: Pay now] [2]");
 	assert.equal(message.linkCount, 2);
 	const links = MessageLinksOutputSchema.parse(
 		(
@@ -1154,7 +1162,12 @@ test("thread bodies carry link markers that get_message_links resolves", async (
 	);
 	assert.ok("links" in links);
 	assert.deepEqual(links.links, [
-		{ n: 1, text: "this", url: "https://track.example.com/a" },
+		{
+			n: 1,
+			text: "this",
+			url: "https://track.example.com/a",
+			context: "Read this [1]",
+		},
 		{ n: 2, text: "Pay now", url: "https://track.example.com/pay" },
 	]);
 });
@@ -1278,4 +1291,67 @@ test('mailboxes: "allowed" searches every selectable allowed mailbox and binds c
 	assert.ok(tooMany.status === "error");
 	assert.equal(tooMany.error.code, "INVALID_INPUT");
 	assert.match(tooMany.error.message, /more than the 100/);
+});
+
+test("get_message_links keeps link schemes, explains generic links and returns List-Unsubscribe", async (t) => {
+	const { client, fake } = await fixture(t, ["get_message"]);
+	fake.mailboxes.set("INBOX", [
+		htmlMessage(
+			1,
+			'<p>Questions? Write to <a href="mailto:help@example.com?subject=Order">our help desk</a>.</p><p>To stop these emails click <a href="https://example.com/unsub?u=1">here</a>.</p>',
+			"List-Unsubscribe: <mailto:unsubscribe@example.com?subject=stop>,\r\n <https://example.com/unsub?u=1>, <ftp://example.com/x>\r\n",
+		),
+		htmlMessage(2, "<p>No list header</p>"),
+	]);
+	const call = async (uid: number) => {
+		const response = await client.callTool("get_message_links", {
+			mailbox: "INBOX",
+			uid,
+			uidValidity: "7",
+		});
+		assert.ok(isSpecType.CallToolResult(response));
+		return MessageLinksOutputSchema.parse(response.structuredContent);
+	};
+	assert.deepEqual(await call(1), {
+		mailbox: "INBOX",
+		uid: 1,
+		uidValidity: "7",
+		linkCount: 2,
+		links: [
+			{
+				n: 1,
+				text: "our help desk",
+				url: "mailto:help@example.com?subject=Order",
+			},
+			{
+				n: 2,
+				text: "here",
+				url: "https://example.com/unsub?u=1",
+				context: "To stop these emails click here [2].",
+			},
+		],
+		nextOffset: null,
+		listUnsubscribe: [
+			"mailto:unsubscribe@example.com?subject=stop",
+			"https://example.com/unsub?u=1",
+		],
+	});
+	const plain = await call(2);
+	assert.ok("links" in plain);
+	assert.equal(plain.listUnsubscribe, undefined);
+	const read = GetMessageOutputSchema.parse(
+		(
+			(await client.callTool("get_message", {
+				mailbox: "INBOX",
+				uid: 1,
+				uidValidity: "7",
+			})) as { structuredContent: unknown }
+		).structuredContent,
+	);
+	assert.ok("text" in read);
+	assert.equal(
+		"listUnsubscribe" in read,
+		false,
+		"get_message does not return it",
+	);
 });

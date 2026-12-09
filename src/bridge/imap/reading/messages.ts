@@ -79,6 +79,35 @@ function unavailable(reason: string): ReadResult<never> {
 	return { kind: "unavailable", reason };
 }
 
+const LIST_UNSUBSCRIBE_LIMITS = { targets: 10, chars: 2_048 };
+
+/**
+ * The http(s) and mailto targets of List-Unsubscribe (RFC 2369: URIs in angle
+ * brackets), schemes kept. Untrusted sender data, returned but never used.
+ */
+function listUnsubscribe(parsed: ParsedMail) {
+	const targets = parsed.headerLines
+		.filter((header) => header.key === "list-unsubscribe")
+		.flatMap((header) =>
+			[
+				...header.line
+					.replace(/^\s*list-unsubscribe\s*:/i, "")
+					.replace(/\r?\n[ \t]+/g, " ")
+					.matchAll(/<([^<>\s]+)>/g),
+			].map((match) => match[1] ?? ""),
+		)
+		.filter(
+			(target) =>
+				/^(?:https?|mailto):/i.test(target) &&
+				target.length <= LIST_UNSUBSCRIBE_LIMITS.chars,
+		);
+	const unique = [...new Set(targets)].slice(
+		0,
+		LIST_UNSUBSCRIBE_LIMITS.targets,
+	);
+	return unique.length > 0 ? { listUnsubscribe: unique } : {};
+}
+
 /** A real text/plain part is used as written; only HTML-only bodies are converted. */
 function plainText(
 	parsed: ParsedMail,
@@ -128,6 +157,7 @@ function messageContent(
 			date: validDate(parsed.date)?.toISOString(),
 			inReplyTo: parsed.inReplyTo ?? fetched.envelope?.inReplyTo,
 			references: parseMessageIds(parsed.references),
+			...listUnsubscribe(parsed),
 		},
 		addresses: {
 			from: parsedAddressEmails(parsed.from),
