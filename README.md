@@ -72,7 +72,7 @@ pnpm test
 pnpm pack
 ```
 
-The test suite uses temporary files, simulated IMAP responses, and a local SMTP fixture. The live checklist covers Proton web and mobile synchronization, desktop clients, and approval presentation. [Architecture](docs/architecture.md) · [Live release checklist](docs/draft-send-release-checklist.md)
+The test suite uses temporary files, simulated IMAP responses, and a local SMTP fixture. It does not exercise a live Bridge, Proton web and mobile synchronization, or how a desktop client presents approvals. [Architecture](docs/architecture.md) · [Glossary](GLOSSARY.md)
 
 CI also installs the release archive in a temporary directory, generates a client configuration, and uses it to start the server and complete an MCP handshake.
 
